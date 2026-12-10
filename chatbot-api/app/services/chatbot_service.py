@@ -247,6 +247,91 @@ class ChatbotService:
         return thread_id
 
     @staticmethod
+    def _document_error(action: str, response: httpx.Response) -> ChatbotUpstreamError:
+        """Relay the backend's own reason for refusing a document request.
+
+        Its 4xx answers (file too large, unsupported type, chatbot does not
+        accept documents, rate limit…) are meant for the caller as they are.
+        """
+        if response.status_code >= 500:
+            return ChatbotUpstreamError(
+                f"{action} returned {response.status_code}", 502
+            )
+        try:
+            detail = (response.json() or {}).get("detail")
+        except ValueError:
+            detail = None
+        if not isinstance(detail, str) or not detail:
+            detail = (
+                "Conversation or document not found"
+                if response.status_code == 404
+                else f"{action} returned {response.status_code}"
+            )
+        return ChatbotUpstreamError(detail, response.status_code)
+
+    def _documents_url(self, thread_id: str) -> str:
+        return f"{self.base_url}/public/threads/{thread_id}/session-documents"
+
+    async def upload_document(
+        self,
+        thread_id: str,
+        file_name: str,
+        content: bytes,
+        content_type: Optional[str],
+        client_ip: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Attach a file to one conversation; the backend extracts its text.
+
+        The chatbot then reads it with every later message in that thread. The
+        backend rate-limits anonymous uploads per IP, so the caller's address
+        is passed on rather than letting every client share the gateway's.
+        """
+        headers = {"X-Forwarded-For": client_ip} if client_ip else {}
+        try:
+            async with self._client() as client:
+                response = await client.post(
+                    self._documents_url(thread_id),
+                    files={
+                        "file": (
+                            file_name,
+                            content,
+                            content_type or "application/octet-stream",
+                        )
+                    },
+                    headers=headers,
+                )
+        except httpx.HTTPError as exc:
+            raise self._fail("document upload", exc) from exc
+
+        if response.status_code >= 400:
+            raise self._document_error("Document upload", response)
+        return response.json()
+
+    async def list_documents(self, thread_id: str) -> List[Dict[str, Any]]:
+        try:
+            async with self._client() as client:
+                response = await client.get(self._documents_url(thread_id))
+        except httpx.HTTPError as exc:
+            raise self._fail("document list", exc) from exc
+
+        if response.status_code >= 400:
+            raise self._document_error("Document list", response)
+        documents = response.json()
+        return documents if isinstance(documents, list) else []
+
+    async def delete_document(self, thread_id: str, document_id: str) -> None:
+        try:
+            async with self._client() as client:
+                response = await client.delete(
+                    f"{self._documents_url(thread_id)}/{document_id}"
+                )
+        except httpx.HTTPError as exc:
+            raise self._fail("document delete", exc) from exc
+
+        if response.status_code >= 400:
+            raise self._document_error("Document delete", response)
+
+    @staticmethod
     def default_model(chatbot: Dict[str, Any]) -> Optional[str]:
         configurable = (chatbot.get("config") or {}).get("configurable") or {}
         return configurable.get("defaultModelName")

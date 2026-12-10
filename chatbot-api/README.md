@@ -59,6 +59,9 @@ what that link produces.
 | POST | `/api/chatbot/{chatbot_uid}/stream` | Same, as server-sent events |
 | POST | `/api/chatbot/invoke` | Ask by `chatbot_uid` or `public_link` in the body |
 | POST | `/api/chatbot/stream` | Same, as server-sent events |
+| POST | `/api/chatbot/{chatbot_uid}/documents` | Attach a document to a conversation (multipart) |
+| GET | `/api/chatbot/{chatbot_uid}/documents?thread_id=` | Documents attached to a conversation |
+| DELETE | `/api/chatbot/{chatbot_uid}/documents/{document_id}?thread_id=` | Remove a document |
 
 Authenticate with `CHATBOT_INVOKE_API_KEY` as either `X-API-Key` or
 `Authorization: Bearer`. With no key configured the routes stay behind the
@@ -86,6 +89,29 @@ curl -X POST https://mydepartment-api.mydepartment.ai/api/chatbot/invoke \
 The response carries a `thread_id`; send it back in the next request to
 continue that conversation. The streaming routes return it as `X-Thread-Id`
 before the first event.
+
+To have a chatbot work from a file (a report to turn into a briefing, an essay
+to review), upload it first and then ask in the same conversation. The file
+(PDF, DOCX, DOC, HTML, TXT or MD, up to 10 MB) is converted to text by the
+Department backend and read with every later message in that thread; it is not
+ingested into the knowledge base. Omit `thread_id` on upload to start a new
+conversation. The chatbot must have "Let users attach a document" switched on,
+otherwise the upload returns 403. A conversation holds at most 3 documents.
+
+```bash
+curl -X POST https://mydepartment-api.mydepartment.ai/api/chatbot/<uid>/documents \
+  -H "X-API-Key: $CHATBOT_INVOKE_API_KEY" -F "file=@report.docx"
+# {"chatbot_uid": "<uid>", "thread_id": "<thread>",
+#  "document": {"id": "...", "file_name": "report.docx", "token_count": 236, ...}}
+
+curl -X POST https://mydepartment-api.mydepartment.ai/api/chatbot/<uid> \
+  -H "X-API-Key: $CHATBOT_INVOKE_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"thread_id": "<thread>", "message": "Write a briefing note from the attached report."}'
+```
+
+Pasting the file's text into `message` instead does not work the same way:
+the chatbot treats it as part of the question, and when its knowledge base has
+nothing on the topic it refuses.
 
 `/api/chatbot/list` covers private chatbots too, since it is the catalog an
 operator needs; `access_level` says which ones actually answer on their

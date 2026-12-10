@@ -5,13 +5,17 @@ the share link, in the body. Every route runs the chatbot exactly as the
 public embed does, so answers match what the shareable link produces.
 """
 
+import uuid
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
 
 from app.api.auth.chatbot_auth import verify_chatbot_api_key
+from app.core.config import CHATBOT_DOCUMENT_MAX_MB
 from app.schemas.chatbot_schema import (
+    ChatbotDocumentListResponse,
+    ChatbotDocumentUploadResponse,
     ChatbotInfoResponse,
     ChatbotInvokeRequest,
     ChatbotInvokeResponse,
@@ -72,6 +76,23 @@ async def _stream(
         service.stream(chatbot_uid, thread_id, data.message, data.model, data.prompt),
         media_type="text/event-stream",
         headers={**_STREAM_HEADERS, "X-Thread-Id": thread_id},
+    )
+
+
+def _id(value: str, name: str) -> str:
+    """A thread or document id, checked before it becomes part of a backend URL."""
+    try:
+        return str(uuid.UUID(value))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid {name}") from exc
+
+
+def _client_ip(request: Request) -> Optional[str]:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.headers.get("x-real-ip") or (
+        request.client.host if request.client else None
     )
 
 
@@ -140,3 +161,91 @@ async def stream_chatbot_by_uid(
     service: ChatbotService = Depends(ChatbotService),
 ) -> StreamingResponse:
     return await _stream(service, _uid(chatbot_uid), data)
+
+
+@router.post(
+    "/{chatbot_uid}/documents",
+    summary="Attach a document to a conversation",
+)
+async def upload_document(
+    chatbot_uid: str,
+    request: Request,
+    file: UploadFile = File(...),
+    thread_id: Optional[str] = Form(None),
+    service: ChatbotService = Depends(ChatbotService),
+) -> ChatbotDocumentUploadResponse:
+    """Upload a PDF, DOCX, DOC, HTML, TXT or MD file for one conversation.
+
+    Omit ``thread_id`` to start a new conversation. Send the returned
+    ``thread_id`` with the next message and the chatbot reads the document
+    as part of it. The chatbot must allow documents in the conversation.
+    """
+    resolved = _uid(chatbot_uid)
+    if thread_id:
+        thread_id = _id(thread_id, "thread_id")
+    max_bytes = CHATBOT_DOCUMENT_MAX_MB * 1024 * 1024
+    content = await file.read(max_bytes + 1)
+    if len(content) > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"The file is larger than {CHATBOT_DOCUMENT_MAX_MB} MB.",
+        )
+    if not content:
+        raise HTTPException(status_code=400, detail="The file is empty.")
+
+    try:
+        await service.get_chatbot(resolved)
+        thread = thread_id or await service.create_thread(resolved)
+        document = await service.upload_document(
+            thread,
+            file.filename or "document",
+            content,
+            file.content_type,
+            _client_ip(request),
+        )
+    except ChatbotNotFound as exc:
+        raise HTTPException(status_code=404, detail=_NOT_FOUND) from exc
+    except ChatbotUpstreamError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+    return ChatbotDocumentUploadResponse(
+        chatbot_uid=resolved, thread_id=thread, document=document
+    )
+
+
+@router.get(
+    "/{chatbot_uid}/documents",
+    summary="Documents attached to a conversation",
+)
+async def list_documents(
+    chatbot_uid: str,
+    thread_id: str,
+    service: ChatbotService = Depends(ChatbotService),
+) -> ChatbotDocumentListResponse:
+    _uid(chatbot_uid)
+    thread_id = _id(thread_id, "thread_id")
+    try:
+        documents = await service.list_documents(thread_id)
+    except ChatbotUpstreamError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return ChatbotDocumentListResponse(thread_id=thread_id, documents=documents)
+
+
+@router.delete(
+    "/{chatbot_uid}/documents/{document_id}",
+    summary="Remove a document from a conversation",
+)
+async def delete_document(
+    chatbot_uid: str,
+    document_id: str,
+    thread_id: str,
+    service: ChatbotService = Depends(ChatbotService),
+) -> dict:
+    _uid(chatbot_uid)
+    thread_id = _id(thread_id, "thread_id")
+    document_id = _id(document_id, "document_id")
+    try:
+        await service.delete_document(thread_id, document_id)
+    except ChatbotUpstreamError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return {"deleted": True}

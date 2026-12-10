@@ -331,6 +331,10 @@ CHATBOT_INVOKE_API_KEY: str = config("CHATBOT_INVOKE_API_KEY", cast=str, default
 CHATBOT_INVOKE_TIMEOUT: float = config(
     "CHATBOT_INVOKE_TIMEOUT", cast=float, default=300.0
 )
+# Upload cap for documents attached to a conversation. The Department backend
+# enforces its own limit (10 MB); this only stops the gateway from buffering
+# anything larger.
+CHATBOT_DOCUMENT_MAX_MB: int = config("CHATBOT_DOCUMENT_MAX_MB", cast=int, default=10)
 # The chatbot catalog is not an embed route, so unlike the run endpoints it
 # needs the Department backend's own service key to answer.
 DEPARTMENT_API_KEY: str = config("DEPARTMENT_API_KEY", cast=str, default="")

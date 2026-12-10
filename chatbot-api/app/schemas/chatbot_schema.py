@@ -61,6 +61,26 @@ class ChatbotInfoResponse(BaseModel):
     model: Optional[str] = None
 
 
+class ChatbotDocument(BaseModel):
+    id: str
+    file_name: Optional[str] = None
+    mime_type: Optional[str] = None
+    token_count: Optional[int] = None
+    created_on: Optional[str] = None
+
+
+class ChatbotDocumentUploadResponse(BaseModel):
+    chatbot_uid: str
+    # Pass it with the next message so the chatbot reads the document.
+    thread_id: str
+    document: ChatbotDocument
+
+
+class ChatbotDocumentListResponse(BaseModel):
+    thread_id: str
+    documents: List[ChatbotDocument] = []
+
+
 class ChatbotListItem(BaseModel):
     chatbot_uid: str
     name: Optional[str] = None
