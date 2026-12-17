@@ -1,5 +1,3 @@
-from typing import Optional
-
 from app.ai.ai_services.chatbot import (
     initialize_diplomacy_bot_graph,
     initialize_resource_filter,
@@ -40,59 +38,3 @@ class Singleton:
                 cls._instance.conversation_history["admin"] = [] # conversation history for the admin
                 
         return cls._instance
-
-
-# ── Neo4j Graph Expansion singletons ──────────────────────────────────
-# These live outside the Singleton class because Neo4j init is async
-# (the existing Singleton uses sync __new__).
-
-_neo4j_client = None # neo4j client for the graph expansion service
-_graph_expansion_service = None # graph expansion service for the graph expansion service
-
-# context: this is a singleton for the graph expansion service it contains neo4j client that will be used to query the graph, and do the graph expansion.
-# it uses separate config - neo4j_config.py for the neo4j client, nad not config.py for other configs.
-async def init_graph_expansion():
-    """Initialize Neo4j connection and graph expansion service (call on startup)."""
-    global _neo4j_client, _graph_expansion_service
-    from app.core.neo4j_config import (
-        NEO4J_URI, NEO4J_USER, NEO4J_PASS,
-        NEO4J_DATABASE_DIPLO, NEO4J_DATABASE_DW,
-        GRAPH_EXPANSION_ENABLED,
-    )
-    if not GRAPH_EXPANSION_ENABLED:
-        print("[STARTUP] Neo4j graph expansion: DISABLED", flush=True)
-        return
-
-    from app.ai.ai_services.neo4j_graph_client import Neo4jGraphClient
-    from app.ai.ai_services.graph_expansion import GraphExpansionService
-    # this is the client for the neo4j DB. it will be used to query the graph, and do the graph expansion.
-    _neo4j_client = Neo4jGraphClient(
-        uri=NEO4J_URI,
-        user=NEO4J_USER,
-        password=NEO4J_PASS,
-        database_diplo=NEO4J_DATABASE_DIPLO,
-        database_dw=NEO4J_DATABASE_DW,
-    )
-    await _neo4j_client.connect()
-    healthy = await _neo4j_client.health_check()
-    if healthy:
-        _graph_expansion_service = GraphExpansionService(_neo4j_client)
-        print(f"[STARTUP] Neo4j graph expansion: ENABLED ({NEO4J_URI})", flush=True)
-    else:
-        print(f"[STARTUP] Neo4j graph expansion: FAILED health check ({NEO4J_URI})", flush=True)
-        await _neo4j_client.close()
-        _neo4j_client = None
-
-# get the instance of GraphExpansionService and call it _graph_expansion_service
-def get_graph_expansion_service() -> Optional["GraphExpansionService"]:
-    """Get the graph expansion service singleton (None if disabled)."""
-    return _graph_expansion_service
-
-# shutdown the graph expansion service and close the neo4j client
-async def shutdown_graph_expansion():
-    """Close Neo4j connection (call on shutdown)."""
-    global _neo4j_client, _graph_expansion_service
-    _graph_expansion_service = None
-    if _neo4j_client:
-        await _neo4j_client.close()
-        _neo4j_client = None

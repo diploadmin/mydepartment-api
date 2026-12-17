@@ -5,7 +5,7 @@ from typing import Callable
 from loguru import logger
 
 from app.db.events import connect_database, close_database_connection
-from app.core.singleton import Singleton, init_graph_expansion, shutdown_graph_expansion
+from app.core.singleton import Singleton
 from app.core.langfuse_tracing import init_langfuse, flush_langfuse
 
 # function to create start app handler
@@ -14,7 +14,6 @@ def create_start_app_handler(app: FastAPI):
         init_langfuse()
         await connect_database(app)
         Singleton()
-        await init_graph_expansion()
     return start_app
 
 
@@ -22,7 +21,6 @@ def create_stop_app_handler(app: FastAPI):
     async def stop_app() -> None:
         await close_database_connection(app)
         await Singleton().websocket_manager.close_all_connections()
-        await shutdown_graph_expansion()
         Singleton().weaviate_client.close()
         flush_langfuse()
     return stop_app

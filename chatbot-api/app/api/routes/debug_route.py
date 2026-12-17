@@ -22,11 +22,6 @@ from app.core.config import (
     USE_DYNAMIC_LABEL_WEIGHTS, DYNAMIC_WEIGHT_ALPHA, DYNAMIC_WEIGHT_MIN_SIM,
     USE_RECENCY_BOOST, RECENCY_BOOST_MAX_AGE_DAYS, RECENCY_HALF_LIFE_DAYS, RECENCY_MAX_BOOST,
 )
-from app.core.neo4j_config import (
-    GRAPH_EXPANSION_ENABLED,
-    GRAPH_CONTEXT_FORMAT,
-    GRAPH_BOOST_ALPHA,
-)
 from app.core.retrieval_context import set_retrieval_overrides, clear_retrieval_overrides, get_param
 from app.schemas.chat_schema import RetrievalConfig
 from app.ai.ai_services.label_weights import DEFAULT_LABEL_WEIGHT, get_label_weights
@@ -268,102 +263,10 @@ async def debug_retrieve(data: DebugRetrieveRequest):
 
         final_selection = post_label_docs[:_chunks]
 
-        # ── Graph Boost + Graph Context (steps 7b, 7c) ──────────────
-        step_7b_graph_boost = []
-        step_7c_graph_context = []
-        subgraph_url = None
-        graph_timing = 0.0
-        subgraph_url = None
-
-        graph_enabled = get_param('enable_graph_expansion', GRAPH_EXPANSION_ENABLED)
-        if graph_enabled:
-            from app.core.singleton import get_graph_expansion_service
-            from app.ai.ai_services.graph_expansion import GraphExpansionService
-            from app.ai.ai_services.graph_expansion_node import _save_static_subgraph
-
-            service = get_graph_expansion_service()
-            if service is not None:
-                final_docs = [d for d in docs if any(
-                    fs["url"] == d.metadata.get("url", "") for fs in final_selection
-                )]
-
-                try:
-                    expansions, graph_elapsed = await service.expand_documents(
-                        final_docs, site="diplomacy.edu",
-                    )
-                    graph_timing = graph_elapsed
-
-                    if expansions:
-                        boosts = service.compute_graph_boost_scores(
-                            final_docs, expansions, data.query, alpha=1.0,
-                        )
-                        alpha = GRAPH_BOOST_ALPHA
-
-                        boost_entries = []
-                        for i, doc in enumerate(final_docs):
-                            url = doc.metadata.get("url", "")
-                            base = doc.metadata.get(
-                                "_reranker_score",
-                                doc.metadata.get("_final_score",
-                                doc.metadata.get("_post_label_score", 0)),
-                            )
-                            boosted = base + alpha * boosts[i]
-                            boost_entries.append({
-                                "url": url,
-                                "title": doc.metadata.get("title", ""),
-                                "section": doc.metadata.get("section", ""),
-                                "label": doc.metadata.get("label", ""),
-                                "original_score": round(base, 6),
-                                "graph_boost_score": round(boosts[i], 6),
-                                "boosted_score": round(boosted, 6),
-                                "alpha": alpha,
-                            })
-                        boost_entries.sort(key=lambda x: x["boosted_score"], reverse=True)
-                        step_7b_graph_boost = boost_entries
-
-                        # Render the static subgraph HTML so the dashboard can
-                        # preview it as an iframe (same renderer the chat path uses).
-                        try:
-                            from app.ai.ai_services.graph_expansion_node import _save_static_subgraph
-                            subgraph_url = _save_static_subgraph(
-                                data.query, final_docs, expansions, service,
-                            )
-                        except Exception as e:
-                            logger.warning("Debug subgraph render failed: %s", e, exc_info=True)
-
-                        service.enrich_document_metadata(final_docs, expansions)
-                        for doc in final_docs:
-                            url = doc.metadata.get("url", "")
-                            inline = service.format_inline_source_context(doc, expansions)
-                            step_7c_graph_context.append({
-                                "url": url,
-                                "title": doc.metadata.get("title", ""),
-                                "label": doc.metadata.get("label", ""),
-                                "graph_topics": doc.metadata.get("_graph_topics", []),
-                                "graph_people": doc.metadata.get("_graph_people", []),
-                                "graph_actors": doc.metadata.get("_graph_actors", []),
-                                "graph_expanded": doc.metadata.get("_graph_expanded", False),
-                                "inline_context": inline,
-                            })
-
-                        # Render and persist the static subgraph HTML so the
-                        # Debug Retrieve view can show the same vis-network
-                        # visualisation that the chat flow exposes.
-                        try:
-                            subgraph_url = _save_static_subgraph(
-                                data.query, final_docs, expansions, service,
-                            )
-                        except Exception as se:
-                            logger.warning("Debug subgraph render failed: %s", se, exc_info=True)
-
-                except Exception as e:
-                    logger.warning("Debug graph expansion failed: %s", e, exc_info=True)
-
         t_total_elapsed = time.time() - t_total_start
 
         timing = debug_data.get("timing", {})
         timing["reranker"] = round(t_reranker_elapsed, 4)
-        timing["graph_expansion"] = round(graph_timing, 4)
         timing["total_endpoint"] = round(t_total_elapsed, 4)
 
         steps = {
@@ -375,16 +278,12 @@ async def debug_retrieve(data: DebugRetrieveRequest):
             "step_5_pre_reranker": debug_data.get("step_5_pre_reranker", []),
             "step_6_post_reranker": post_reranker_docs,
             "step_7_post_label_weights": post_label_docs,
-            "step_7b_graph_boost": step_7b_graph_boost,
-            "step_7c_graph_context": step_7c_graph_context,
             "step_8_final_selection": final_selection,
         }
 
         counts = debug_data.get("counts", {})
         counts["post_reranker"] = len(post_reranker_docs)
         counts["post_label_weights"] = len(post_label_docs)
-        counts["graph_boost"] = len(step_7b_graph_boost)
-        counts["graph_context"] = len(step_7c_graph_context)
         counts["final_selection"] = len(final_selection)
 
         # Sort similarities descending for readability
@@ -399,22 +298,7 @@ async def debug_retrieve(data: DebugRetrieveRequest):
             "label_weights_applied": label_weights,
             "label_weights_static": static_weights,
             "intent_similarities": {k: round(v, 4) for k, v in sorted_sims.items()},
-            "subgraph_url": subgraph_url,
         }
 
     finally:
         clear_retrieval_overrides()
-
-
-@router.get("/neo4j-health")
-async def neo4j_health():
-    """Check if the Neo4j graph expansion service is running and healthy."""
-    from app.core.singleton import get_graph_expansion_service
-    service = get_graph_expansion_service()
-    if service is None:
-        return {"status": "disabled"}
-    try:
-        healthy = await service._client.health_check()
-        return {"status": "ok" if healthy else "error"}
-    except Exception as e:
-        return {"status": "error", "detail": str(e)}

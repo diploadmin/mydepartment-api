@@ -1,7 +1,6 @@
 # Diplo Chatbot API — Arhitektura sistema
 
 > Detaljan pregled kako radi chatbot servis, od korisničkog upita do generisanog odgovora.
-> Pripremljeno kao osnova za integraciju Neo4j graph expansion koraka.
 
 ---
 
@@ -17,7 +16,6 @@
 8. [Generisanje odgovora i sources](#8-generisanje-odgovora-i-sources)
 9. [Ključni fajlovi i gde šta živi](#9-ključni-fajlovi-i-gde-šta-živi)
 10. [document_hash i parent_document_hash](#10-document_hash-i-parent_document_hash)
-11. [Tačka integracije za Neo4j Graph Expansion](#11-tačka-integracije-za-neo4j-graph-expansion)
 
 ---
 
@@ -52,32 +50,36 @@ Chatbot API je **FastAPI** aplikacija koja implementira **RAG (Retrieval-Augment
                     └────────────────────────────────────────────────────────────────┘
 ```
 
+Ovo je tok za `SKIP_TOOL_DECISION=True` (produkcija). Sa `False` koristi se tool-calling
+tok (`chatbot` → `tools` → `generate_final`).
+
 ---
 
 ## 2. Infrastruktura i servisi
 
 | Servis | Port | Uloga |
 |--------|------|-------|
-| **Chatbot API** (ovaj repo) | 8561 | FastAPI — chat, ingest, debug |
-| **Weaviate** | 8080 (HTTP), 50051 (gRPC) | Vektorska baza podataka |
-| **Redis** | 6379 | Retrieval cache + deep link shortener |
-| **MongoDB** | 27017 | Chat istorija, feedback |
+| **Chatbot API** (ovaj repo, `mydepartment-api-prod`) | 8566 (`PORT`) | FastAPI — chat, ingest, chatbot gateway, drive, debug |
+| **Redis** (ovaj repo) | 127.0.0.1:6382 | Retrieval cache + deep link shortener |
+| **Weaviate** (eksterni) | `WV_CLIENT_URL` | Vektorska baza podataka |
+| **MongoDB** (eksterni) | `DB_CONNECTION` | Chat istorija, feedback |
 | **Chunking API** (eksterni) | 8563 | WordPress scraping → chunking → Weaviate write |
-| **TEI Embedding** | konfig. | Text Embeddings Inference server |
-| **TEI Reranker** | konfig. | Cross-encoder reranking server |
+| **TEI Embedding** | `LOCAL_EMBEDDING_URL` | Text Embeddings Inference server |
+| **TEI Reranker** | `RERANKER_URL` | Cross-encoder reranking server |
+
+Javno: `https://mydepartment-api.mydepartment.ai` (host nginx → `127.0.0.1:8566`).
 
 ### Docker Compose
 
 ```yaml
-# docker-compose.yml
+# docker-compose.yml (koren repoa)
 services:
-  api:
+  api:                 # container mydepartment-api-prod
     build: ./chatbot-api
-    ports: ["8561:8561"]
-    env: REDIS_HOST=redis, WV_CLIENT_URL=...
-  redis:
-    image: redis:7-alpine
-    ports: ["6379:6379"]
+    ports: ["${PORT:-8566}:${PORT:-8566}"]
+    env_file: .env     # sva konfiguracija iz root .env
+    volumes: [./api_logs:/app/data]
+  redis:               # redis:7-alpine, 127.0.0.1:6382, ./redis_data
 ```
 
 ### Ključne env varijable (.env)
@@ -305,9 +307,7 @@ Korisnik šalje:
    │        }
    │
    ├─ WebSocket: { "status": "sources", "text": [...] }
-   │     (samo text/title/date/url/deep_link_url — bez graph_* polja)
-   ├─ WebSocket: { "status": "graph_data", "text": { nodes, edges, subgraph_url } }
-   │     (Knowledge Graph widget; odvojeno od source kartica)
+   │     (samo text/title/date/url/deep_link_url)
    ├─ WebSocket: { "status": "related_questions", "text": [...] }
    ├─ WebSocket: { "status": "citation_urls", "text": {...} }
    │
@@ -439,7 +439,7 @@ Document(
 ```
 
 **VAŽNO: `document_hash` nije prisutan u metadata-u retrieved dokumenata.**
-Retriever ga ne kopira iz Weaviate objekata. Za integraciju sa Neo4j grafom, treba ga ili:
+Retriever ga ne kopira iz Weaviate objekata. Ako je potreban, treba ga ili:
 - dodati u retriever output, ili
 - razrešiti naknadno putem `url` → `DiploDocument` lookup-a.
 
@@ -635,18 +635,6 @@ Generišu se iz dva izvora:
 1. **Metadata:** `questions_this_excerpt_can_answer` polje iz chunk-ova
 2. **LLM fallback:** Ako metadata nema pitanja, LLM generiše 3-5 follow-up pitanja
 
-### 8.5 Knowledge Graph (`graph_data`)
-
-Neo4j graph expansion obogaćuje retrieval i LLM prompt, ali **ne šalje** `graph_topics` / `graph_people` / `graph_actors` na source karticama koje vidi WordPress plugin.
-
-| Izlaz | Polja | Namena |
-|-------|-------|--------|
-| `sources[]` | `text`, `title`, `date`, `url`, `deep_link_url` | Citirani chunk-ovi (isti oblik kao pre Neo4j integracije na karticama) |
-| `graph_data` (HTTP) ili WS `status: "graph_data"` | `nodes`, `edges`, `subgraph_url` | Knowledge Graph vizualizacija u chatbot widgetu |
-| `Document.metadata` (interno) | `_graph_topics`, `_graph_people`, … | LLM kontekst, boost, debug (`/api/debug/retrieve`) |
-
-`GRAPH_EXPANSION_ENABLED=False` gasi ceo graph subsystem (boost, `graph_data`, Neo4j health). Source kartice ostaju istog oblika u oba slučaja.
-
 ---
 
 ## 9. Ključni fajlovi i gde šta živi
@@ -661,6 +649,8 @@ chatbot-api/
 │   │   ├── chat_route.py                      # POST /chat/{id}, WS /chat/ws/{id}
 │   │   ├── conversation_route.py              # POST /conversation/get_id
 │   │   ├── ingest_route.py                    # POST /ingest/topic, /topics/all
+│   │   ├── chatbot_route.py                   # /chatbot/* — MyDepartment chatbot gateway
+│   │   ├── drive_route.py                     # /drive/* — MyDepartment Drive API
 │   │   └── debug_route.py                     # Debug endpoints
 │   │
 │   ├── services/
@@ -787,571 +777,3 @@ hash = resolve_parent_document_hash(client, document_name, site_name="diplomacy.
 # Opcija B: Dodati u retriever da kopira parent_document_hash iz Weaviate objekata
 # (treba modifikovati sentence_first.py ili utils.py)
 ```
-
----
-
-## 11. Tačka integracije za Neo4j Graph Expansion
-
-### Predloženi flow sa Neo4j integracijom
-
-```
-Korisnik: "What is Diplo's position on AI governance?"
-    │
-    ▼
-1. Trenutni retrieval pipeline (nepromenjeni)
-   → Vraća N dokumenata, svaki sa url, title, label, post_type
-   → Metadata NEMA document_hash (treba dodati ili razrešiti)
-    │
-    ▼
-2. ★ NOVO: Razrešavanje document_hash za svaki retrieved dokument
-   → Za svaki doc: lookup u DiploDocument po url ili name
-   → Rezultat: lista document_hash-ova (npr. "abc123", "def456")
-    │
-    ▼
-3. ★ NOVO: Neo4j graph expansion
-   → MATCH (d:Document {document_hash: "abc123"})-[r]->(related)
-   → Saznaje:
-      - ovaj blog je RELATED_BLOG_AND_PEOPLE → Jovan Kurbalija
-      - ovaj blog je RELATED_BLOG_&_TOPICS → AI diplomacy
-      - AI diplomacy je SUBTOPIC_OF → Types of diplomacy
-      - Postoji resource "AI and Diplomacy" sa PDF-om
-    │
-    ▼
-4. ★ NOVO: Obogaćivanje konteksta
-   → Originalni chunkovi + strukturalne informacije iz grafa
-   → Formatirati kao dodatni kontekst za LLM
-    │
-    ▼
-5. LLM generiše odgovor sa bogatijim kontekstom
-   → Originalni chunkovi + graf relacije
-   → LLM sada zna ko je autor, koji su povezani resursi, koji eventi
-    │
-    ▼
-6. Bolji odgovor sa citatima i kontekstom
-```
-
-### Gde u kodu se integriše
-
-**Opcija A: U `direct_retrieval_node` (preporučeno za SKIP_TOOL_DECISION=True)**
-
-```
-Fajl: app/ai/ai_services/graph.py
-Funkcija: direct_retrieval_node()
-
-Linija ~435: docs = apply_post_reranker_label_weights(docs, _chunks, ...)
-                                                                    ↓
-★ OVDE UBACITI Neo4j graph expansion:                              ↓
-  1. Za svaki doc u docs:                                          ↓
-     - Razreši document_hash (iz url-a ili dodati u retriever)     ↓
-  2. Za svaki document_hash:                                       ↓
-     - Query Neo4j graf za relacije                                ↓
-  3. Obogati tool_content sa graf informacijama                    ↓
-                                                                    ↓
-Linija ~452-457: formatira tool_content za LLM
-```
-
-**Opcija B: U `diplo_tool` (za SKIP_TOOL_DECISION=False)**
-
-```
-Fajl: app/ai/ai_services/graph.py
-Funkcija: diplo_tool()
-
-Isti princip — nakon reranking-a i label weights-a, pre vraćanja rezultata.
-```
-
-**Opcija C: Kao novi LangGraph node (najčistija arhitektura)**
-
-```python
-# Novi node između direct_retrieval i generate_final:
-#
-#   START → direct_retrieval → ★graph_expansion★ → generate_final → END
-#
-async def graph_expansion_node(state: State):
-    # 1. Izvuci dokumente iz prethodnog koraka
-    # 2. Razreši document_hash-ove
-    # 3. Query Neo4j
-    # 4. Obogati poruke sa graf kontekstom
-    # 5. Vrati obogaćeni state
-```
-
-### Šta treba pripremiti na Neo4j serveru
-
-Za svaki `document_hash` koji chatbot vrati, Neo4j treba moći da odgovori na:
-
-```cypher
-// Osnovni query za relacije dokumenta
-MATCH (d:Document {document_hash: $hash})-[r]->(related)
-RETURN type(r) AS relationship, related.name AS name,
-       related.document_hash AS hash, labels(related) AS types
-
-// Širi kontekst — 2 nivoa dubine
-MATCH (d:Document {document_hash: $hash})-[r1]->(n1)-[r2]->(n2)
-RETURN type(r1), n1.name, type(r2), n2.name
-LIMIT 50
-```
-
-### Ključne informacije za integraciju
-
-| Podatak | Gde ga naći | Kako ga dobiti |
-|---------|-------------|----------------|
-| `document_hash` | DiploDocument (Weaviate) | `resolve_parent_document_hash(client, name)` |
-| `url` | Retriever output `metadata["url"]` | Dostupan odmah |
-| `title` | Retriever output `metadata["title"]` | Dostupan odmah |
-| `post_type` | Retriever output `metadata["post_type"]` | Dostupan odmah |
-| `label` | Retriever output `metadata["label"]` | Dostupan odmah |
-| `site` | Config `WEBSITE_NAME` ili filter | Dostupan odmah |
-
-### Per-request override mehanizam
-
-Frontend može slati konfiguraciju za retrieval putem `retrieval_config`:
-
-```json
-{
-  "message": "What is AI governance?",
-  "user_type": "general",
-  "retrieval_config": {
-    "retrieval_chunks": 10,
-    "hybrid_alpha": 0.9,
-    "parent_filter_name": "AI and Diplomacy",
-    "site_filter_name": "diplomacy.edu",
-    "person_filter_name": "Jovan Kurbalija"
-  }
-}
-```
-
-Ovo koristi `contextvars` mehanizam (`retrieval_context.py`) za thread-safe per-request override. Isti mehanizam se može koristiti za Neo4j parametre (npr. `max_graph_depth`, `enable_graph_expansion`).
-
----
-
----
-
-## 12. Neo4j Integration Kit (`chatbot-neo4j/`)
-
-Folder `chatbot-neo4j/` sadrži pripremljene module za integraciju. **Nije standalone servis** — moduli se kopiraju u `chatbot-api/app/` strukturu.
-
-### 12.1 Struktura kit-a
-
-```
-chatbot-neo4j/
-├── env.neo4j.example                           # Env varijable za .env
-├── integration_patch.py                        # Dokumentacija — gde šta dodati
-└── app/
-    ├── core/
-    │   └── neo4j_config.py                     # Config modul (NEO4J_URI, database mapping)
-    └── ai/
-        └── ai_services/
-            ├── neo4j_graph_client.py           # Async Neo4j klijent sa Cypher upitima
-            ├── graph_expansion.py              # Servis: hash resolution → expand → format
-            └── graph_expansion_node.py         # LangGraph node (Option C)
-```
-
-### 12.2 Neo4j šema grafa
-
-**Node tipovi:**
-
-| Label | Opis | Ključni property |
-|-------|------|------------------|
-| `Document` | Svaki dokument iz Weaviate | `document_hash` (MD5 URL-a) |
-| `Topic` | Tematska kategorija | `name` |
-| `TopicBasket` | Korpa tema | `name` |
-| `Tag` | Oznaka/ključna reč | `name` |
-| `Person` / `Expert` | Osoba/ekspert | `name` |
-| `Actor` | Organizacija | `name` |
-| `Date` | Datum (nije surfejsovan u LLM) | — |
-| `Blog`, `Event`, `Resource`, `Course`... | Content čvorovi | `document_hash`, `url` |
-
-**Relationship tipovi (primeri):**
-
-```
-(Document)-[RELATED_BLOG_AND_PEOPLE]->(Person)
-(Document)-[RELATED_BLOG_&_TOPICS]->(Topic)
-(Topic)-[SUBTOPIC_OF]->(Topic)          # hijerarhija do 3 nivoa
-(Document)-[r]->(Topic)                  # gde type(r) CONTAINS 'TOPICS'
-(Document)-[r]->(Tag)
-(Document)-[r]->(Actor)
-(Document)-[r]->(Document)              # incoming relacije od drugih dokumenata
-```
-
-**Veza sa Weaviate:**
-
-```
-Neo4j Document.document_hash = MD5(url)
-                              ≈ Weaviate DiploDocument.document_hash
-                              ≈ Weaviate DiploChunk.parent_document_hash
-```
-
-### 12.3 Neo4j baze podataka
-
-| Sajt | Neo4j baza |
-|------|-----------|
-| `diplomacy.edu` | `weaviatediplo` |
-| `dig.watch` | `weaviatedw` |
-
-### 12.4 Dataclass-ovi
-
-```python
-@dataclass
-class GraphNode:
-    node_id: str
-    name: str
-    labels: list[str]           # ["Document", "Blog"]
-    document_hash: str = ""
-    post_type: str = ""
-    url: str = ""
-    site: str = ""
-    properties: dict = {}
-
-@dataclass
-class GraphRelation:
-    source_hash: str            # document_hash izvora
-    source_name: str
-    relationship: str           # tip relacije (npr. "RELATED_BLOG_AND_PEOPLE")
-    target_hash: str
-    target_name: str
-    target_labels: list[str]    # ["Person"], ["Topic"], ["Blog", "Document"]...
-    target_url: str = ""
-    target_post_type: str = ""
-
-@dataclass
-class GraphExpansionResult:
-    document_hash: str
-    document_name: str
-    relations: list[GraphRelation]    # sve relacije (outgoing + incoming)
-    topics: list[str]                 # ["AI diplomacy", "Digital governance"]
-    related_documents: list[GraphNode] # povezani blogovi, eventi, resursi
-    tags: list[str]                   # ["artificial intelligence", "policy"]
-    people: list[str]                 # ["Jovan Kurbalija", "Katharina Höne"]
-    actors: list[str]                 # ["UN", "ITU", "ICANN"]
-    subtopic_of: list[str]            # ["AI diplomacy → Types of diplomacy → Diplomacy"]
-```
-
-### 12.5 Tok graph expansion-a
-
-```
-Retrieved Documents (post-reranker, post-label-weights)
-    │
-    ▼
-1. Hash Resolution (GraphExpansionService.resolve_hashes_from_docs)
-   ├─ Ako doc.metadata ima parent_document_hash → koristi ga
-   └─ Inače → MD5(url) + MD5(www variant) + MD5(trailing slash variant)
-    │
-    ▼
-2. Verifikacija hash-ova u Neo4j (batch UNWIND query)
-   UNWIND $hashes AS h
-   MATCH (d:Document {document_hash: h})
-   RETURN d.document_hash
-    │
-    ▼
-3. URL fallback za nerazrešene (get_document_by_url sa normalizacijom)
-   MATCH (d:Document) WHERE d.url IN $variants
-    │
-    ▼
-4. Batch Expansion (paralelno za sve dokumente)
-   Za svaki document_hash, paralelno:
-   ├─ get_direct_relations:    (d)-[r]->(target)       LIMIT 30
-   ├─ get_incoming_relations:  (source)-[r]->(d)       LIMIT 15
-   └─ get_topic_hierarchy:     (d)-[r]->(t:Topic)-[:SUBTOPIC_OF*1..3]->(parent)
-    │
-    ▼
-5. Agregacija (_aggregate_relations)
-   ├─ Topics:    target labels sadrže Topic/TopicBasket
-   ├─ People:    target labels sadrže Person/Expert
-   ├─ Actors:    target labels sadrže Actor
-   ├─ Tags:      target labels sadrže Tag
-   ├─ Related:   target labels sadrže Blog/Event/Resource/Course/...
-   └─ Hierarchy: topic → parent_topic → grandparent
-    │
-    ▼
-6. Formatiranje za LLM (format_graph_context)
-   --- KNOWLEDGE GRAPH CONTEXT ---
-
-   Graph context for "AI Governance and Diplomacy":
-     Topics: AI diplomacy, Digital governance, Internet governance
-     Topic hierarchy: AI diplomacy → Types of diplomacy → Diplomacy
-     Related people: Jovan Kurbalija, Katharina Höne
-     Related organizations: UN, ITU
-     Related content: Geneva Internet Platform [Resource]; AI Summit 2024 [Event]
-     Tags: artificial intelligence, policy, governance
-    │
-    ▼
-7. Dodavanje u ToolMessage
-   tool_content = original_retrieval_text + graph_context
-```
-
-### 12.6 Timeout i Failsafe mehanizam
-
-```
-GRAPH_EXPANSION_TIMEOUT = 3.0s (ukupno)
-├─ Phase 1 (hash verify):   40% budžeta → 1.2s
-├─ Phase 2 (URL fallback):  30% budžeta → 0.9s
-└─ Phase 3 (batch expand):  100% budžeta → 3.0s
-
-Ako bilo koji korak timeout-uje → vraća originalne rezultate BEZ graph konteksta
-Ako Neo4j nije dostupan → GRAPH_EXPANSION_ENABLED=False, pipeline radi normalno
-```
-
----
-
-## 13. Korak-po-korak integracija
-
-### 13.1 Kopiranje fajlova
-
-```bash
-# Iz chatbot-neo4j/ u chatbot-api/
-cp chatbot-neo4j/app/core/neo4j_config.py          chatbot-api/app/core/
-cp chatbot-neo4j/app/ai/ai_services/neo4j_graph_client.py  chatbot-api/app/ai/ai_services/
-cp chatbot-neo4j/app/ai/ai_services/graph_expansion.py     chatbot-api/app/ai/ai_services/
-cp chatbot-neo4j/app/ai/ai_services/graph_expansion_node.py chatbot-api/app/ai/ai_services/
-```
-
-### 13.2 Dodavanje env varijabli u `.env`
-
-```env
-# Neo4j Graph Expansion
-NEO4J_URI=bolt://nimani.diplomacy.edu:7687
-NEO4J_USER=neo4j
-NEO4J_PASS=<lozinka>
-NEO4J_DATABASE_DIPLO=weaviatediplo
-NEO4J_DATABASE_DW=weaviatedw
-GRAPH_EXPANSION_ENABLED=False           # Počni sa False, uključi kad testiraš
-GRAPH_EXPANSION_TIMEOUT=3.0
-GRAPH_EXPANSION_MAX_RELATIONS=30
-GRAPH_EXPANSION_MAX_DEPTH=1
-```
-
-### 13.3 Dodavanje dependency-ja
-
-```
-# U pyproject.toml ili requirements.txt:
-neo4j>=5.17.0
-```
-
-### 13.4 Modifikacija `singleton.py`
-
-Dodati na vrh fajla i nove funkcije:
-
-```python
-# Imports
-from typing import Optional
-from app.core.neo4j_config import (
-    NEO4J_URI, NEO4J_USER, NEO4J_PASS,
-    NEO4J_DATABASE_DIPLO, NEO4J_DATABASE_DW,
-    GRAPH_EXPANSION_ENABLED,
-)
-
-# Module-level
-_neo4j_client = None
-_graph_expansion_service = None
-
-async def init_graph_expansion():
-    global _neo4j_client, _graph_expansion_service
-    if not GRAPH_EXPANSION_ENABLED:
-        return
-    from app.ai.ai_services.neo4j_graph_client import Neo4jGraphClient
-    from app.ai.ai_services.graph_expansion import GraphExpansionService
-    _neo4j_client = Neo4jGraphClient(
-        NEO4J_URI, NEO4J_USER, NEO4J_PASS,
-        NEO4J_DATABASE_DIPLO, NEO4J_DATABASE_DW,
-    )
-    await _neo4j_client.connect()
-    healthy = await _neo4j_client.health_check()
-    if healthy:
-        _graph_expansion_service = GraphExpansionService(_neo4j_client)
-        print(f"[STARTUP] Neo4j graph expansion: ENABLED ({NEO4J_URI})")
-    else:
-        print(f"[STARTUP] Neo4j graph expansion: FAILED health check")
-        await _neo4j_client.close()
-        _neo4j_client = None
-
-def get_graph_expansion_service():
-    return _graph_expansion_service
-
-async def shutdown_graph_expansion():
-    global _neo4j_client, _graph_expansion_service
-    _graph_expansion_service = None
-    if _neo4j_client:
-        await _neo4j_client.close()
-        _neo4j_client = None
-```
-
-### 13.5 Modifikacija `events.py`
-
-```python
-# U startup handler:
-from app.core.singleton import init_graph_expansion
-await init_graph_expansion()
-
-# U shutdown handler:
-from app.core.singleton import shutdown_graph_expansion
-await shutdown_graph_expansion()
-```
-
-### 13.6 Modifikacija `graph.py` — Opcija A (inline, najjednostavnija)
-
-U `direct_retrieval_node()`, **posle** `apply_post_reranker_label_weights` a **pre** formatiranja `tool_content`:
-
-```python
-# ---- posle linije: docs = apply_post_reranker_label_weights(docs, _chunks, ...) ----
-
-# Graph Expansion
-from app.core.singleton import get_graph_expansion_service
-graph_context = ""
-graph_service = get_graph_expansion_service()
-if graph_service is not None:
-    try:
-        _site = get_param('site_filter_name', None) or "diplomacy.edu"
-        expansions, graph_elapsed = await graph_service.expand_documents(docs, site=_site)
-        if expansions:
-            graph_service.enrich_document_metadata(docs, expansions)
-            graph_context = graph_service.format_graph_context(docs, expansions)
-            print(f"TIMING graph_expansion: {graph_elapsed:.3f}s "
-                  f"({len(expansions)}/{len(docs)} docs expanded)")
-    except Exception as e:
-        print(f"Graph expansion failed (non-fatal): {e}")
-
-# ---- zatim u formatiranju tool_content, dodaj graph_context: ----
-# tool_content = "\n\n---\n\n".join(formatted_docs) + graph_context
-```
-
-### 13.7 Modifikacija `graph.py` — Opcija C (novi LangGraph node, najčistija)
-
-```python
-# U initialize_diplomacy_bot_graph():
-
-if SKIP_TOOL_DECISION:
-    from app.ai.ai_services.graph_expansion_node import graph_expansion_node
-
-    g2.add_node('direct_retrieval', direct_retrieval_node)
-    g2.add_node('graph_expansion', graph_expansion_node)  # NOVO
-    g2.add_node('generate_final', generate_final_node)
-
-    g2.add_edge(START, 'direct_retrieval')
-    g2.add_edge('direct_retrieval', 'graph_expansion')    # PROMENJENO
-    g2.add_edge('graph_expansion', 'generate_final')      # NOVO
-    g2.add_edge('generate_final', END)
-
-# direct_retrieval_node() treba da sačuva docs u state:
-#   return {
-#       'messages': [ai_msg, tool_msg],
-#       'tool_call_count': 1,
-#       '_retrieved_docs': docs,      # NOVO
-#       '_site': site_name,           # NOVO
-#   }
-```
-
-### 13.8 Opcioni: Debug endpoint
-
-U `debug_route.py`:
-
-```python
-@router.get("/debug/neo4j-health")
-async def neo4j_health():
-    from app.core.singleton import get_graph_expansion_service
-    service = get_graph_expansion_service()
-    if service is None:
-        return {"status": "disabled", "graph_expansion_enabled": False}
-    healthy = await service._client.health_check()
-    return {"status": "ok" if healthy else "error", "graph_expansion_enabled": True}
-```
-
-### 13.9 Opcioni: Frontend per-request control
-
-U `chat_schema.py`, klasa `RetrievalConfig`:
-
-```python
-enable_graph_expansion: Optional[bool] = None
-graph_max_relations: Optional[int] = None
-```
-
----
-
-## 14. Primer kompletnog toka sa Neo4j
-
-```
-Korisnik: "What is Diplo's position on AI governance?"
-    │
-    ▼
-1. SentenceFirstRetriever
-   → 200 rečenica iz DiploChunk (hybrid search)
-   → Grupovanje u ~50 sekcija po (url, section)
-   → Top 8 sekcija posle agregacije + reranking + label weights
-   → Rezultat:
-     Doc[1]: url=diplomacy.edu/blog/ai-governance, title="AI Governance at Diplo"
-     Doc[2]: url=diplomacy.edu/topics/artificial-intelligence, title="Artificial Intelligence"
-     Doc[3]: url=dig.watch/updates/ai-summit-2024, title="AI Summit 2024"
-     ...
-    │
-    ▼
-2. Hash Resolution
-   Doc[1]: md5("https://diplomacy.edu/blog/ai-governance") = "abc123..."
-   Doc[2]: md5("https://diplomacy.edu/topics/artificial-intelligence") = "def456..."
-   Doc[3]: md5("https://dig.watch/updates/ai-summit-2024") = "789xyz..."
-    │
-    ▼
-3. Neo4j: Verify hashes exist → "abc123", "def456" found, "789xyz" not found
-   URL fallback for Doc[3] → found by URL match → hash="789xyz2..."
-    │
-    ▼
-4. Neo4j: Batch Expand (paralelno)
-   Doc[1] "abc123":
-     ├─ Topics: ["AI governance", "Digital policy"]
-     ├─ People: ["Jovan Kurbalija"]
-     ├─ Actors: ["UN", "EU"]
-     ├─ Related: ["Geneva Internet Platform" [Resource]]
-     └─ Hierarchy: "AI governance → Internet governance → Governance"
-
-   Doc[2] "def456":
-     ├─ Topics: ["Artificial intelligence", "Machine learning"]
-     ├─ Tags: ["AI", "technology", "ethics"]
-     └─ Hierarchy: "Artificial intelligence → Technologies → Digital"
-    │
-    ▼
-5. LLM prima:
-   ┌──────────────────────────────────────────────────────────────┐
-   │ [1] AI Governance at Diplo                                   │
-   │ Diplo advocates for inclusive AI governance frameworks...     │
-   │                                                              │
-   │ ---                                                          │
-   │                                                              │
-   │ [2] Artificial Intelligence                                  │
-   │ AI is transforming diplomacy through...                      │
-   │                                                              │
-   │ --- KNOWLEDGE GRAPH CONTEXT ---                              │
-   │                                                              │
-   │ Graph context for "AI Governance at Diplo":                  │
-   │   Topics: AI governance, Digital policy                      │
-   │   Topic hierarchy: AI governance → Internet governance       │
-   │   Related people: Jovan Kurbalija                            │
-   │   Related organizations: UN, EU                              │
-   │   Related content: Geneva Internet Platform [Resource]       │
-   │                                                              │
-   │ Graph context for "Artificial Intelligence":                 │
-   │   Topics: Artificial intelligence, Machine learning          │
-   │   Topic hierarchy: AI → Technologies → Digital               │
-   │   Tags: AI, technology, ethics                               │
-   └──────────────────────────────────────────────────────────────┘
-    │
-    ▼
-6. LLM odgovor:
-   "Diplo's position on AI governance emphasizes inclusive frameworks [1].
-    Their work on artificial intelligence [2] connects to broader digital
-    policy through experts like Jovan Kurbalija, and organizations such as
-    the UN and EU are key partners. The Geneva Internet Platform provides
-    additional resources on this topic."
-```
-
----
-
-## Napomene za implementaciju
-
-1. **Redis cache**: Retrieval cache (`RETRIEVAL_CACHE_TTL`) kešira post-reranker rezultate. Graph expansion dolazi POSLE keša — keširana pretraga + svež graph kontekst. Ako želiš keširati i graph rezultate, dodaj zasebni cache.
-
-2. **Performance budžet**: `GRAPH_EXPANSION_TIMEOUT=3.0s` je default. U praksi, sa 3 paralelna Cypher upita, očekuj ~0.5-1.5s za 8 dokumenata. Monitoring: `print(f"TIMING graph_expansion: {elapsed:.3f}s")`.
-
-3. **Failsafe**: Ako Neo4j ne odgovori u okviru timeout-a, pipeline nastavlja sa originalnim rezultatima. Ovo je ugrađeno u `GraphExpansionService.expand_documents()` — svaka faza ima `asyncio.wait_for` sa delom ukupnog budžeta.
-
-4. **document_hash podudaranje**: Neo4j koristi `MD5(url)`, Weaviate `DiploDocument` koristi svoj `document_hash`. Ova dva hash-a se **ne moraju poklapati** — `GraphExpansionService` prvo probava `parent_document_hash` iz metadata-e, pa `MD5(url)` sa URL varijantama, pa URL lookup u Neo4j-u kao fallback.
-
-5. **GRAPH_EXPANSION_ENABLED=False** je default — uključi tek kad potvrdiš da Neo4j server radi i da je baza populisana.
-
-6. **Opcija A vs C**: Opcija A (inline u `direct_retrieval_node`) je brža za implementaciju. Opcija C (novi LangGraph node) je čistija arhitekturalno ali zahteva promenu State TypedDict-a da podrži `_retrieved_docs` polje.

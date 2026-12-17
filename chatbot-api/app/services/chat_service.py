@@ -778,7 +778,6 @@ class ChatService:
         stream_input = {'messages': data.message}
         # this are open for testing - we will remove them later
         early_sources_sent = False
-        early_graph_sent = False
         # when connected to websocket -> send retrieving as phase and Find relevant sources... as text
         await self._send_progress(
             websocket,
@@ -884,26 +883,6 @@ class ChatService:
                                     f"dl={_dl[:90]!r}",
                                     flush=True,
                                 )
-                    if phase == "graph_ready" and not early_graph_sent:
-                        gdata = (
-                            extra.get("graph_data")
-                            or payload.get("graph_data")
-                        )
-                        if gdata and (
-                            gdata.get("subgraph_url")
-                            or gdata.get("nodes")
-                        ):
-                            await Singleton().websocket_manager.send_message(
-                                {"status": "graph_data", "text": gdata},
-                                websocket,
-                            )
-                            early_graph_sent = True
-                            print(
-                                "DEBUG WS early graph_data: "
-                                f"nodes={len(gdata.get('nodes') or [])} "
-                                f"url={gdata.get('subgraph_url')}",
-                                flush=True,
-                            )
             if event_type =='on_chat_model_stream':
                 content = event['data']['chunk'].content
                 if content:
@@ -1093,104 +1072,6 @@ class ChatService:
             print(f"DEBUG WS sources JSON last 300 chars: {_sources_json[-300:]}", flush=True)
             await Singleton().websocket_manager.send_message({"status": "sources", "text": sources_dicts}, websocket)
 
-        try:
-            from app.ai.ai_services.graph_expansion_node import last_graph_data, _save_static_subgraph
-            from app.ai.ai_services.graph_expansion import GraphExpansionService
-            from app.core.singleton import get_graph_expansion_service
-            if early_graph_sent:
-                print(
-                    "DEBUG WS graph_data: skipped final send (early_graph_sent)",
-                    flush=True,
-                )
-            elif last_graph_data:
-                svc = get_graph_expansion_service()
-                if svc and relevant_source_documents:
-                    exps_for_cited = {}
-                    last_exps = getattr(svc, '_last_expansions', None) or {}
-                    print(f"DEBUG graph_data: last_exps has {len(last_exps)} entries, relevant_docs={len(relevant_source_documents)}", flush=True)
-                    for doc in relevant_source_documents:
-                        url = doc.metadata.get("url", "")
-                        if url in last_exps:
-                            exp = last_exps[url]
-                            exps_for_cited[url] = exp
-                            print(f"DEBUG graph_data: matched {url[:50]} -> {len(exp.relations)} relations, {len(exp.topics)} topics", flush=True)
-                    print(f"DEBUG graph_data: exps_for_cited={len(exps_for_cited)} docs matched", flush=True)
-                    cited_subgraph = GraphExpansionService.build_subgraph_data(
-                        data.message, relevant_source_documents, exps_for_cited
-                    )
-                    try:
-                        site = state.get("_site", "diplomacy.edu") if 'state' in dir() else "diplomacy.edu"
-                        db = svc._client.database_diplo
-                        hop2_names = [n["label"] for n in cited_subgraph["nodes"] if n.get("type") not in ("Question", "Source")]
-                        print(f"DEBUG hop3: {len(hop2_names)} hop2 entities to expand, db={db}", flush=True)
-                        if hop2_names:
-                            entity_rels = await svc._client.get_entity_relations(hop2_names, db, limit_per_entity=15)
-                            print(f"DEBUG hop3: get_entity_relations returned {len(entity_rels)} entities with rels, total rels={sum(len(v) for v in entity_rels.values())}", flush=True)
-                            node_ids = set(n["id"] for n in cited_subgraph["nodes"])
-                            edge_set = set((e["from"], e["to"]) for e in cited_subgraph["edges"])
-                            colors = GraphExpansionService.SUBGRAPH_COLORS
-                            label_prefixes = {"Topic": "t_", "TopicBasket": "t_", "Person": "p_", "Actor": "a_", "Country": "c_", "Process": "t_", "Expert": "p_", "Event": "e_", "Tag": "tag_", "Date": "d_"}
-                            all_pfx = list(label_prefixes.values()) + ["n_", "doc_"]
-                            def _find(name):
-                                for pfx in all_pfx:
-                                    nid = f"{pfx}{name}"[:60]
-                                    if nid in node_ids:
-                                        return nid
-                                return None
-                            added = 0
-                            max_hop3 = 15
-                            for ename, rels in entity_rels.items():
-                                if added >= max_hop3:
-                                    break
-                                from_id = _find(ename)
-                                if not from_id:
-                                    continue
-                                for rel in rels:
-                                    if added >= max_hop3:
-                                        break
-                                    tgt_labels = [l for l in (rel.target_labels or []) if l != "Document"]
-                                    tgt_type = next((l for l in tgt_labels if l in colors), None)
-                                    if not tgt_type and rel.target_post_type:
-                                        pt = rel.target_post_type.capitalize()
-                                        if pt in colors:
-                                            tgt_type = pt
-                                    if not tgt_type:
-                                        tgt_type = "Topic"
-                                    prefix = label_prefixes.get(tgt_type, "n_")
-                                    to_id = _find(rel.target_name) or f"{prefix}{rel.target_name}"[:60]
-                                    if to_id not in node_ids:
-                                        added += 1
-                                        cited_subgraph["nodes"].append({
-                                            "id": to_id, "label": rel.target_name, "type": tgt_type,
-                                            "color": colors.get(tgt_type, "#8d9191"), "size": 5, "hop3": True,
-                                            "url": rel.target_url or "",
-                                        })
-                                        node_ids.add(to_id)
-                                    ek = (from_id, to_id)
-                                    if ek not in edge_set and from_id != to_id:
-                                        edge_set.add(ek)
-                                        cited_subgraph["edges"].append({
-                                            "from": from_id, "to": to_id,
-                                            "label": rel.relationship.replace("_", " ").lower()[:20],
-                                            "hop": 3,
-                                        })
-                            print(f"DEBUG graph_data: hop3 expansion added {added} new nodes", flush=True)
-                    except Exception as e3:
-                        print(f"WARNING: hop3 expansion failed: {e3}", flush=True)
-                    html_path = _save_static_subgraph(
-                        data.message, relevant_source_documents, exps_for_cited, svc,
-                        citation_urls=citation_urls,
-                        graph_override=cited_subgraph,
-                    )
-                    if html_path:
-                        cited_subgraph["subgraph_url"] = html_path
-                    await Singleton().websocket_manager.send_message({"status": "graph_data", "text": cited_subgraph}, websocket)
-                else:
-                    await Singleton().websocket_manager.send_message({"status": "graph_data", "text": last_graph_data}, websocket)
-        except Exception as e:
-            import traceback
-            print(f"WARNING: graph_data send failed: {e}\n{traceback.format_exc()}", flush=True)
-
         await Singleton().websocket_manager.send_message({"status": "related_questions", "text": related_questions}, websocket)
 
         # Send renumber_map and citation_urls for clickable citations
@@ -1324,18 +1205,6 @@ class ChatService:
 
         clear_retrieval_overrides()
 
-        graph_data_payload = None
-        try:
-            from app.ai.ai_services.graph_expansion_node import last_graph_data
-            if last_graph_data:
-                graph_data_payload = {
-                    "nodes": last_graph_data.get("nodes"),
-                    "edges": last_graph_data.get("edges"),
-                    "subgraph_url": last_graph_data.get("subgraph_url"),
-                }
-        except Exception as e:
-            print(f"WARNING: graph_data attach (HTTP) failed: {type(e).__name__}: {e}", flush=True)
-
         return {
             "message_id": message_id,
             "answer": answer,
@@ -1344,7 +1213,6 @@ class ChatService:
             "related_questions": related_questions,
             "citation_urls": citation_urls,
             "renumber_map": renumber_map,
-            "graph_data": graph_data_payload,
         }
     
        

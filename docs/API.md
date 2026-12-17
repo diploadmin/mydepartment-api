@@ -143,18 +143,11 @@ Example with city / country / organisation filters (multi-select, OR within each
   "related_questions": [
     "How has digital diplomacy evolved?",
     "What tools are used in digital diplomacy?"
-  ],
-  "graph_data": {
-    "nodes": [{ "id": "doc_abc", "label": "Digital Diplomacy", "type": "Source" }],
-    "edges": [{ "from": "doc_abc", "to": "t_xyz", "label": "about" }],
-    "subgraph_url": "/subgraphs/abc123_def456.html"
-  }
+  ]
 }
 ```
 
-**Source cards** (`sources[]`) expose only citation display fields: `text`, `title`, `date`, `url`, and optionally `link`, `name`, `deep_link_url`. Neo4j enrichment (`graph_topics`, `graph_people`, etc.) is **not** included on source objects — it is used internally for retrieval/LLM context and for the separate **`graph_data`** payload (Knowledge Graph widget). When `GRAPH_EXPANSION_ENABLED=false`, `graph_data` is omitted or null.
-
-Graph metadata for debugging is still available on `POST /api/debug/retrieve` per-document (`_graph_topics`, `_graph_people`, …).
+**Source cards** (`sources[]`) expose only citation display fields: `text`, `title`, `date`, `url`, and optionally `link`, `name`, `deep_link_url`.
 
 **Error Responses:**
 - `404` -- Conversation ID not found
@@ -177,11 +170,10 @@ Real-time streaming of the chat response via WebSocket.
 4. Server sends: `{"status": "info_message", "text": "Please wait..."}`
 5. Server streams answer chunks: `{"status": "answer", "text": "..."}` (with live citation renumbering)
 6. Optional per-citation URLs: `{"status": "citation_url", "num": 1, "url": "..."}`
-7. Server sends sources: `{"status": "sources", "text": [...]}` — same shape as HTTP `sources` (no `graph_*` keys)
-8. When graph expansion is enabled: `{"status": "graph_data", "text": {"nodes": [...], "edges": [...], "subgraph_url": "..."}}`
-9. Server sends related questions: `{"status": "related_questions", "text": [...]}`
-10. Optional: `renumber_map`, `citation_urls`, then `{"status": "message_id", "text": "..."}`
-11. Connection may stay open for the next message
+7. Server sends sources: `{"status": "sources", "text": [...]}` — same shape as HTTP `sources`
+8. Server sends related questions: `{"status": "related_questions", "text": [...]}`
+9. Optional: `renumber_map`, `citation_urls`, then `{"status": "message_id", "text": "..."}`
+10. Connection may stay open for the next message
 
 **Error message:**
 ```json

@@ -22,7 +22,6 @@ services:
         condition: service_healthy
     volumes:
       - ./api_logs:/app/data
-      - ./subgraphs:/app/subgraphs
     networks:
       - mydepartment-api-prod_network
     healthcheck:
@@ -37,18 +36,6 @@ services:
       timeout: 5s
       start_period: 30s
       retries: 3
-
-  subgraphs-nginx:
-    image: nginx:alpine
-    container_name: mydepartment-api-prod_subgraphs_nginx
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:8575:80"
-    volumes:
-      - ./subgraphs:/usr/share/nginx/html/subgraphs:ro
-      - ./nginx/subgraphs.conf:/etc/nginx/conf.d/default.conf:ro
-    networks:
-      - mydepartment-api-prod_network
 
   redis:
     image: redis:7-alpine

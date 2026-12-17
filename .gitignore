@@ -13,7 +13,6 @@ build/
 .env.*
 .env.example
 **/.env.example
-**/env.*.example
 
 # Redis data
 redis_data/
@@ -36,6 +35,3 @@ docker-compose.test.yml
 
 # Docker volumes
 *.log
-
-# Generated debug subgraph HTML (local only)
-subgraphs/

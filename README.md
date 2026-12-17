@@ -5,14 +5,13 @@ RAG-powered chatbot API for [diplomacy.edu](https://www.diplomacy.edu), [humaini
 ## Quick Start
 
 ```bash
-# Install dependencies
-poetry install
-
-# Configure environment
+# Configure environment (root .env; chatbot-api/.env is a symlink to it)
 cp .env.example .env
 # Edit .env with your credentials (see docs/CONFIGURATION.md)
 
-# Run
+# Install dependencies and run
+cd chatbot-api
+poetry install
 poetry run python run_chatbot.py
 ```
 
@@ -228,20 +227,27 @@ Eight user types with distinct label weight priorities: `general`, `student`, `d
 
 ## Deployment
 
-Docker Compose with two services:
+Docker Compose (`docker-compose.yml` in the repo root) with two services:
 
-1. **`api`** -- Multi-stage Python 3.12-slim, non-root user, port 8561
-2. **`redis`** -- Redis 7 Alpine with AOF persistence, 2GB max memory, port 6380
+1. **`api`** (`mydepartment-api-prod`) -- Multi-stage Python 3.12-slim built from `chatbot-api/`, non-root user, port `PORT` (8566); config from root `.env`
+2. **`redis`** (`mydepartment-api-prod_redis`) -- Redis 7 Alpine with AOF persistence, 2GB max memory, `127.0.0.1:6382`
 
 ```bash
-docker-compose up -d
+docker compose up -d --build
 ```
+
+Public URL: `https://mydepartment-api.mydepartment.ai` (host nginx → `127.0.0.1:8566`).
 
 External dependencies (not in compose): Weaviate, MongoDB, TEI Embedder, TEI Reranker, LLM provider, Langfuse (optional).
 
 ## Project Structure
 
 ```
+docker-compose.yml              # Production stack (api + redis)
+.env                            # Configuration for the stack (not committed)
+DRIVE_API.md                    # Drive API reference
+docs/                           # Architecture, Configuration, Pipeline, API docs
+chatbot-api/                    # The FastAPI service (paths below are relative to it)
 app/
   ai/
     ai_services/
@@ -294,7 +300,6 @@ scripts/
   ingest_topics.py              # CLI for topic ingestion
   delete_topics.py              # Delete topic data from Weaviate
   benchmark_speed.py            # API speed benchmarking
-docs/                           # Architecture, Configuration, Pipeline, API docs
 main.py                         # FastAPI app factory
 run_chatbot.py                # Uvicorn launcher
 ```

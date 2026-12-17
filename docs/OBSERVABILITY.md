@@ -11,7 +11,7 @@ The API can send LLM and LangGraph traces to a self-hosted [Langfuse](https://la
 | `related_questions` | LLM call to generate follow-up questions when metadata has none |
 | `source_filter` | LLM call when `USE_SOURCE_FILTER=true` filters cited sources |
 
-Each trace includes nested spans for retrieval, reranking, graph expansion, and LLM generations (via LangChain `CallbackHandler`).
+Each trace includes nested spans for retrieval, reranking, and LLM generations (via LangChain `CallbackHandler`).
 
 ## Metadata in Langfuse
 

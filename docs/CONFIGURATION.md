@@ -174,17 +174,16 @@ Full setup, traced flows, and troubleshooting: [OBSERVABILITY.md](OBSERVABILITY.
 
 **Docker:** `env_file: .env` in `docker-compose.yml` injects variables into the container; the file is not mounted at `/app/.env`. The app reads process environment in that case (see `app/core/config.py`).
 
-### Dev stack (`/opt/dev/chatbot-api-dev`)
+### Production stack
 
-Root `docker-compose.yml` for this workspace:
+Root `docker-compose.yml` for this repo:
 
 | Service | Container | Host port | Notes |
 |---------|-----------|-----------|-------|
-| `api` | `chatbot-api-dev` | `8561` | `WV_CLIENT_URL=http://ai6000.diplomacy.edu:8591` (override in compose) |
-| `subgraphs-nginx` | `chatbot-api-dev_subgraphs_nginx` | `127.0.0.1:8565` | Serves `./subgraphs` HTML exports |
-| `redis` | `chatbot-api-dev_redis` | `127.0.0.1:6380` | Data volume: `./redis_data` |
+| `api` | `mydepartment-api-prod` | `8566` (`PORT`) | All config from root `.env`; served as `https://mydepartment-api.mydepartment.ai` |
+| `redis` | `mydepartment-api-prod_redis` | `127.0.0.1:6382` | Data volume: `./redis_data` |
 
-Docker network: `chatbot-api-dev_network`. Generated subgraph HTML under `./subgraphs/` is local debug output (not committed).
+Docker network: `mydepartment-api-prod_network`.
 
 ## Security
 

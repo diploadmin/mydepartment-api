@@ -516,15 +516,11 @@ def make_direct_retrieval_node(active_retriever, mode_reranker_top_k: int):
             tool_call_id=tool_call_id,
             name="diplo_tool"
         )
-        # import WEBSITE_NAME from config.py - this is the name of the website - default is diplomacy.edu
-        from app.core.config import WEBSITE_NAME
-    # this sums up ai_msg, tool_msg, tool_call_count, _retrieved_docs, _site, _question and returns it to graph.py
+    # this sums up ai_msg, tool_msg, tool_call_count, _retrieved_docs and returns it to graph.py
         return {
             'messages': [ai_msg, tool_msg],
             'tool_call_count': 1,
             '_retrieved_docs': docs,
-            '_site': get_param('site_filter_name', None) or WEBSITE_NAME,
-            '_question': user_question,
         }
     # return the direct_retrieval_node function to graph.py
     return direct_retrieval_node
@@ -559,9 +555,6 @@ def initialize_diplomacy_bot_graph(retrieval_mode: str | None = None):
         messages: Annotated[list, add_messages] # messages in the chat (list of messages) - 
         tool_call_count: int # number of tool calls (int) if there are 
         _retrieved_docs: list # retrieved documents (list)
-        _site: str # site of the chat (str)
-        _question: str # question asked by the user (str)
-        _graph_data: dict # data of the graph (dict)
 
     # Embeddings - used to embed the documents so it can be used to search vector database
     # it can be local or openai
@@ -732,7 +725,7 @@ def initialize_diplomacy_bot_graph(retrieval_mode: str | None = None):
         else:
             return 'chatbot'
 
-    # context: after direct retrieval and graph expansion - this is the node that is used to generate the final response
+    # context: after direct retrieval - this is the node that is used to generate the final response
     # takes params:
         # state: the state of the graph (State class) - everythin added by our nodes
     # returns:
@@ -795,9 +788,6 @@ def initialize_diplomacy_bot_graph(retrieval_mode: str | None = None):
     if SKIP_TOOL_DECISION:
         # this logs everything in the console
         from app.core.logging import logger
-        # graph_expansion_node is the node that is used to expand the graph
-        from app.ai.ai_services.graph_expansion_node import graph_expansion_node
-        import app.ai.ai_services.graph_expansion_node as gen_mod
         # if we started this path - this will flag in debugger that we arent using tools
         logger.info("SKIP_TOOL_DECISION=True: Using optimized direct retrieval flow "
                     "(rag_progress + LLM astream)")
@@ -808,8 +798,6 @@ def initialize_diplomacy_bot_graph(retrieval_mode: str | None = None):
             result = await direct_retrieval_node(state)
             docs = result.get('_retrieved_docs') or []
             # this is a function that calls the rag_progress custom event -  and shows retrieved documents
-            # IMPORTANT: items docs shown are coming from _doc_progress_items function not after graph expansion
-            # for now it is ok because docs will stay the same even after graph expansion - but THIS MIGHT NOT BE THE CASE IN THE FUTURE
             await adispatch_custom_event(
                 "rag_progress",
                 {
@@ -821,45 +809,15 @@ def initialize_diplomacy_bot_graph(retrieval_mode: str | None = None):
                 config=config,
             )
             return result
-        # this is calling the node for graph expansion
-        async def graph_expansion_with_progress(state: State, config: RunnableConfig):
-            # this is sending the event to the frontend - graph phase and shows finding deeper connections... as text
-            await adispatch_custom_event(
-                "rag_progress",
-                {"phase": "graph", "text": "Finding deeper connections…"},
-                config=config,
-            )
-            # Avoid leaking prior request's subgraph if this run skips expansion
-            gen_mod.last_graph_data = None
-            result = await graph_expansion_node(state)
-            gdata = result.get('_graph_data') or gen_mod.last_graph_data
-            if gdata:
-                await adispatch_custom_event(
-                    "rag_progress",
-                    {
-                        "phase": "graph_ready",
-                        "text": "Knowledge graph ready",
-                        "graph_data": {
-                            "nodes": gdata.get("nodes"),
-                            "edges": gdata.get("edges"),
-                            "subgraph_url": gdata.get("subgraph_url"),
-                        },
-                    },
-                    config=config,
-                )
-            return result
 
         # add the nodes to the graph
         g2.add_node('direct_retrieval', direct_retrieval_with_progress)
-        g2.add_node('graph_expansion', graph_expansion_with_progress)
         g2.add_node('generate_final', generate_final_node)
 
         # call the start node and the direct_retrieval node
         g2.add_edge(START, 'direct_retrieval')
-        # add the edge from the direct_retrieval node to the graph_expansion node
-        g2.add_edge('direct_retrieval', 'graph_expansion')
-        # add the edge from the graph_expansion node to the generate_final node
-        g2.add_edge('graph_expansion', 'generate_final')
+        # add the edge from the direct_retrieval node to the generate_final node
+        g2.add_edge('direct_retrieval', 'generate_final')
         # add the edge from the generate_final node to the end node
         g2.add_edge('generate_final', END)
         # compile the graph

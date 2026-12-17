@@ -11,11 +11,7 @@ Helper Schemas
 ''' 
 
 class ResponseSource(BaseModel):
-    """Client-facing source card (WebSocket ``sources`` / HTTP ``sources``).
-
-    Graph enrichment stays on Document metadata and in ``graph_data`` payloads;
-    do not expose Neo4j fields here so WordPress source cards stay pre–Apr-2026.
-    """
+    """Client-facing source card (WebSocket ``sources`` / HTTP ``sources``)."""
     text: str
     date: str
     title: str
@@ -142,9 +138,6 @@ class RetrievalConfig(BaseModel):
     recency_half_life_days: Optional[int] = None
     recency_max_boost: Optional[float] = None
     use_contextual: Optional[bool] = None
-    enable_graph_expansion: Optional[bool] = None
-    graph_max_relations: Optional[int] = None
-    graph_context_format: Optional[str] = None
     custom_filters: Optional[CustomFiltersConfig] = None
 
 # this is sent by the frontend to the API
@@ -164,23 +157,15 @@ class ChatRouteRequest(RWSchema):
     user_type: UserType
     system_prompt: Optional[str] = None
     retrieval_config: Optional[RetrievalConfig] = None
-    
-# this is a setup for the graph data - 
-class GraphData(BaseModel):
-    """Subgraph data for frontend visualization (vis-network compatible)."""
-    nodes: Optional[List[dict]] = None
-    edges: Optional[List[dict]] = None
-    subgraph_url: Optional[str] = None
 
 # this is the structure of the response from the API
 # with message_id, answer
-# also calling other functions to get the sources, related questions, and graph data
+# also calling other functions to get the sources and related questions
 class ChatRouteResponse(BaseModel):
     message_id: str
     answer: str
     sources: List[ResponseSource]
     related_questions: List[str]
-    graph_data: Optional[GraphData] = None
 
 # thi isnt used yet
 # we use __record_conversation in chat_service.py to record the conversation instead of this
