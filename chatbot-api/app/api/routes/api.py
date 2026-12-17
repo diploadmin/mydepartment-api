@@ -12,6 +12,7 @@ from app.api.routes import person_route
 from app.api.routes import metadata_route
 from app.api.routes import custom_filter_routes
 from app.api.routes import doc_view_route
+from app.api.routes import drive_route
 
 router = APIRouter()
 
@@ -29,3 +30,5 @@ router.include_router(custom_filter_routes.router, tags=["CustomFilters"], prefi
 router.include_router(doc_view_route.router, tags=["DocViewer"], prefix="/doc")
 # Gateway for calling MyDepartment chatbots by uid or public share link.
 router.include_router(chatbot_route.router, tags=["Chatbot"], prefix="/chatbot")
+# A user's Drive folders and files, by user id (API key + IP allowlist).
+router.include_router(drive_route.router, tags=["Drive"], prefix="/drive")

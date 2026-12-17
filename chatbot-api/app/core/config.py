@@ -341,6 +341,13 @@ DEPARTMENT_API_KEY: str = config("DEPARTMENT_API_KEY", cast=str, default="")
 DEPARTMENT_API_KEY_HEADER: str = config(
     "DEPARTMENT_API_KEY_HEADER", cast=str, default="diplo-sso-api-key"
 )
+# Department backend's API-key Drive routes behind /api/drive.
+DRIVE_SERVICE_API_PATH: str = config(
+    "DRIVE_SERVICE_API_PATH", cast=str, default="/api/storage-manager/service"
+)
+# Upload cap for /api/drive; matches the 200 MB nginx allows in front of the
+# Department backend, so larger files are refused here rather than buffered.
+DRIVE_UPLOAD_MAX_MB: int = config("DRIVE_UPLOAD_MAX_MB", cast=int, default=200)
 
 # logging configuration
 

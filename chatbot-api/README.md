@@ -133,6 +133,26 @@ curl https://mydepartment-api.mydepartment.ai/api/chatbot/list \
                "access_level": "public"}]}
 ```
 
+## MyDepartment Drive API
+
+Lists and uploads the Drive folders and files of any user, named by user id or
+by sign-in email. Relayed to API-key routes on the Department backend; uploads
+run as that user, so storage and ingestion match a Drive UI upload. Same
+`CHATBOT_INVOKE_API_KEY` as the chatbot gateway. Full reference, with paths,
+statuses, errors and a Python client: [DRIVE_API.md](DRIVE_API.md).
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/drive/users/{user}/folders` | Every folder the user owns, flat (`parent_id` rebuilds the tree) |
+| GET | `/api/drive/users/{user}/documents` | Files the user owns; `folder_id`, or `folder` by name or path |
+| POST | `/api/drive/users/{user}/documents` | Upload a file (multipart: `file`, `path`, `create_folders`, ...) |
+
+```bash
+curl -H "X-API-Key: $CHATBOT_INVOKE_API_KEY" \
+  -F "file=@report.pdf" -F "path=Events/EuroDIG 2026" -F "create_folders=true" \
+  https://mydepartment-api.mydepartment.ai/api/drive/users/missions-admin@diplomacy.edu/documents
+```
+
 ## Retrieval Strategies
 
 Four retrieval modes, configurable via `RETRIEVAL_MODE`:
