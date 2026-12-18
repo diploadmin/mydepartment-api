@@ -1,4 +1,4 @@
-"""List and upload a MyDepartment user's Drive files by user id or username.
+"""List, upload and delete a MyDepartment user's Drive files by user id or username.
 
 The Drive lives in the Department backend's database and storage, which this
 service has no connection to, so every call is relayed to that backend's
@@ -146,4 +146,27 @@ class DriveService:
                     "create_folders": "true" if create_folders else "false",
                 }
             ),
+        )
+
+    async def delete_document(
+        self,
+        user_id: str,
+        organization: str,
+        document_id: Optional[str] = None,
+        path: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Delete a file by id, or by full path resolved by the backend.
+
+        ``organization`` is the file's organization by id or name.
+        """
+        if document_id:
+            return await self._request(
+                "DELETE",
+                f"{self._user_path(user_id)}/documents/{document_id}",
+                params={"organization": organization},
+            )
+        return await self._request(
+            "DELETE",
+            f"{self._user_path(user_id)}/documents",
+            params={"path": path, "organization": organization},
         )

@@ -1,4 +1,4 @@
-"""List and upload the Drive folders and files of a MyDepartment user.
+"""List, upload and delete the Drive folders and files of a MyDepartment user.
 
 The user is named by id or by username (the email they sign in with). A
 user's items are the ones they own, private or shared with the organization,
@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, 
 from app.api.auth.chatbot_auth import verify_chatbot_api_key
 from app.core.config import DRIVE_UPLOAD_MAX_MB
 from app.schemas.drive_schema import (
+    DriveDeleteResponse,
     DriveDocumentListResponse,
     DriveFolderListResponse,
     DriveUploadResponse,
@@ -145,3 +146,72 @@ async def upload_user_document(
     except DriveUpstreamError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     return DriveUploadResponse(**result)
+
+
+_DELETE_USER = Path(..., description="User id (UUID); a username is not accepted for deletes")
+_DELETE_ORGANIZATION = Query(..., description="The file's organization, by id or by name")
+
+
+def _user_id(value: str) -> str:
+    """A user id for a delete, where a username is refused."""
+    try:
+        return str(uuid.UUID(value))
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400, detail="Name the user by id (UUID) to delete"
+        ) from exc
+
+
+def _organization(value: str) -> str:
+    organization = value.strip()
+    if not organization:
+        raise HTTPException(status_code=400, detail="Send the organization's id or name")
+    return organization
+
+
+@router.delete("/users/{user}/documents/{document_id}", summary="Delete a user's file by id")
+async def delete_user_document(
+    user: str = _DELETE_USER,
+    document_id: str = Path(...),
+    organization: str = _DELETE_ORGANIZATION,
+    service: DriveService = Depends(DriveService),
+) -> DriveDeleteResponse:
+    """Delete the file as if the user had deleted it in the Drive UI, Weaviate
+    included. A file still being ingested (``weaviate_status`` 0) answers 400,
+    and one under a folder another user owns answers 403.
+    """
+    try:
+        result = await service.delete_document(
+            _user_id(user),
+            _organization(organization),
+            document_id=_id(document_id, "document_id"),
+        )
+    except DriveUpstreamError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return DriveDeleteResponse(**result)
+
+
+@router.delete("/users/{user}/documents", summary="Delete a user's file by path")
+async def delete_user_document_by_path(
+    user: str = _DELETE_USER,
+    path: str = Query(
+        ...,
+        description=(
+            "Full file path from the Drive root, such as 'Events/EuroDIG 2026/report.pdf'; "
+            "a bare name is a file at the root, not one by that name anywhere. A path "
+            "matching several files answers 409 with their paths and ids."
+        ),
+    ),
+    organization: str = _DELETE_ORGANIZATION,
+    service: DriveService = Depends(DriveService),
+) -> DriveDeleteResponse:
+    """Like the delete by id, with the file looked up by its full path."""
+    if not path.strip():
+        raise HTTPException(status_code=400, detail="Send the file's path")
+    try:
+        result = await service.delete_document(
+            _user_id(user), _organization(organization), path=path.strip()
+        )
+    except DriveUpstreamError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return DriveDeleteResponse(**result)

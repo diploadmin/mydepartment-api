@@ -59,3 +59,17 @@ class DriveUploadResponse(BaseModel):
     created_folders: List[DriveFolder] = []
     # weaviate_status starts at 0; list the folder to follow it to 1.
     document: DriveDocument
+
+
+class DriveDeleteResponse(BaseModel):
+    user_id: str
+    username: Optional[str] = None
+    organization_id: Optional[str] = None
+    organization_name: Optional[str] = None
+    # Where the file was, as stored names: 'Events/EuroDIG 2026/report.pdf'.
+    path: str
+    # False when removing it from Weaviate failed and its chunks may still be
+    # searchable; None when it was never ingested.
+    rag_deleted: Optional[bool] = None
+    # The file as it was just before the delete.
+    document: DriveDocument

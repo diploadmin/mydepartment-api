@@ -1,9 +1,9 @@
 # MyDepartment Drive API
 
-List and upload the Drive folders and files of any MyDepartment user, named by
-user id or by username (the email they sign in with). Meant for server-to-server
-integrations that need to read or fill a user's Drive without that user being
-signed in.
+List, upload and delete the Drive folders and files of any MyDepartment user,
+named by user id or by username (the email they sign in with). Meant for
+server-to-server integrations that need to read, fill or clean up a user's
+Drive without that user being signed in.
 
 - [How it works](#how-it-works)
 - [Authentication](#authentication)
@@ -11,8 +11,10 @@ signed in.
   - [List folders](#list-folders)
   - [List files](#list-files)
   - [Upload a file](#upload-a-file)
+  - [Delete a file](#delete-a-file)
 - [Folder paths](#folder-paths)
 - [Ingestion status](#ingestion-status)
+- [A file's life: upload to delete](#a-files-life-upload-to-delete)
 - [Errors](#errors)
 - [Python client example](#python-client-example)
 - [Configuration](#configuration)
@@ -32,7 +34,7 @@ client ──X-API-Key──▶ /api/drive/...                     (this API, po
                       /api/storage-manager/service/...   (Department backend)
                          │
                          ▼
-                      MySQL folders/documents, file storage, Weaviate ingest
+                      MySQL folders/documents, file storage, Weaviate ingest and removal
 ```
 
 **A user's items are the ones they own** (`owner_id`), both private and shared
@@ -46,6 +48,12 @@ Drive UI uses, for that user in that organization, so the file is stored,
 ingested into Weaviate, counted in folder sizes and recorded in the activity log
 exactly as if the user had uploaded it in the browser. The user becomes its
 owner.
+
+**Deletes run as the user too**, through the same controller as a delete in
+the UI and under the same rules: the file is removed from Weaviate, the
+database and storage, and folder sizes and the activity log are updated. A
+delete must name the user by id and the organization, so it can only ever
+reach one file of one user.
 
 ## Authentication
 
@@ -71,8 +79,10 @@ credential with access to every user's Drive.
 | GET | `/api/drive/users/{user}/folders` | Every folder the user owns, flat |
 | GET | `/api/drive/users/{user}/documents` | Files the user owns, optionally in one folder |
 | POST | `/api/drive/users/{user}/documents` | Upload a file into the user's Drive (multipart) |
+| DELETE | `/api/drive/users/{user_id}/documents/{document_id}?organization=...` | Delete one of the user's files by id |
+| DELETE | `/api/drive/users/{user_id}/documents?organization=...&path=...` | Delete one of the user's files by its full path |
 
-`{user}` is a user id (UUID) or a username (sign-in email), e.g.
+Deletes take the user id only. Elsewhere `{user}` is a user id (UUID) or a username (sign-in email), e.g.
 `missions-admin@diplomacy.edu` or `33aa81cd-4975-4985-a035-4579913c37c1`.
 Every response names the user both ways in `user_id` and `username`.
 
@@ -261,9 +271,90 @@ A path that does not exist, without `create_folders=true`:
              "existing": "Events", "missing": "EuroDIG 2026"}]}
 ```
 
+### Delete a file
+
+```
+DELETE /api/drive/users/{user_id}/documents/{document_id}?organization=...
+DELETE /api/drive/users/{user_id}/documents?organization=...&path=Events/EuroDIG 2026/report.pdf
+```
+
+A delete names the file unambiguously: the user by **id only** (a username
+answers 400, so a mistyped email can never reach another account), the
+**organization** always, and the file by id or by its full path.
+
+| Query parameter | Required | Description |
+|-----------------|----------|-------------|
+| `organization` | yes | The file's organization, by id or by name (case-insensitive, among the user's own organizations) |
+| `path` | yes, without `document_id` | The file's full path: its [folder path](#folder-paths) from the Drive root followed by its name, e.g. `Events/EuroDIG 2026/report.pdf`; just the name for a file at the root |
+
+A file in a different organization than the one sent answers **404**, even with
+the right `document_id`. An organization the user does not belong to answers
+**404** too; a name shared by several of the user's organizations answers
+**409** with their ids.
+
+The delete follows exactly the Drive UI's rules, enforced in the same
+controller: only files the user owns can be deleted, and only when every folder
+above the file is the user's own too. A file in another user's shared folder,
+or in a subfolder of one, answers **403** even though the user owns it.
+
+```bash
+# by id
+curl -G -X DELETE -H "X-API-Key: $CHATBOT_INVOKE_API_KEY" \
+  "https://mydepartment-api.mydepartment.ai/api/drive/users/33aa81cd-4975-4985-a035-4579913c37c1/documents/43694479-a8f3-4789-ad9a-57555400b5c2" \
+  --data-urlencode "organization=3a3d809f-57d8-4a99-91a8-5de2639e218f"
+
+# by path, organization by name
+curl -G -X DELETE -H "X-API-Key: $CHATBOT_INVOKE_API_KEY" \
+  "https://mydepartment-api.mydepartment.ai/api/drive/users/33aa81cd-4975-4985-a035-4579913c37c1/documents" \
+  --data-urlencode "organization=Missions" \
+  --data-urlencode "path=Events/EuroDIG 2026/report.pdf"
+```
+
+```json
+{
+  "user_id": "33aa81cd-4975-4985-a035-4579913c37c1",
+  "username": "missions-admin@diplomacy.edu",
+  "organization_id": "3a3d809f-57d8-4a99-91a8-5de2639e218f",
+  "organization_name": "Missions",
+  "path": "Events/EuroDIG 2026/report.pdf",
+  "rag_deleted": true,
+  "document": {
+    "id": "43694479-a8f3-4789-ad9a-57555400b5c2",
+    "name": "report.pdf",
+    "...": "the file as it was before the delete"
+  }
+}
+```
+
+- `rag_deleted` is `true` when the file was removed from Weaviate, `null` when
+  it was never ingested (`weaviate_status` -1), and `false` when removing it
+  from Weaviate failed. The file is deleted anyway, as in the UI, but its
+  chunks may still turn up in chatbot answers; report it so they can be removed.
+- A file still being ingested (`weaviate_status` 0) answers **400**
+  `"Document is still being processed"`, as in the UI; retry once the status
+  leaves 0.
+- `path` is always the full path from the Drive root: a bare `report.pdf` is
+  the file at the root, never a `report.pdf` in some folder, so a short path
+  cannot reach into a folder by accident.
+- Only the named user's own files are searched; another user's file with the
+  same name or path is never a candidate. One call deletes at most one file.
+- A path that still matches several files in the organization (names
+  differing only in case) answers **409** with every candidate's `id` and
+  `path`, and deletes nothing; send `document_id`.
+- Content shared with other files is kept for them. Weaviate objects are keyed
+  by the content hash, so when another document (any user's) has the same
+  bytes, its index is kept and only this file's organization access is
+  dropped; a stored file another document still points at stays on disk.
+- `path` in the response is where the file was, spelled as stored, and
+  `document` is the file as it was just before the delete.
+
+The same file can be deleted only once; a second call answers **404**
+`"Document not found"`.
+
 ## Folder paths
 
-Used by `folder` when listing files and by `path` when uploading.
+Used by `folder` when listing files, by `path` when uploading, and, followed by
+the file name, by `path` when deleting.
 
 - Folder names from the root of the user's Drive to the folder, separated by
   `/`, like the breadcrumb in the UI without "Drive": `Events/EuroDIG 2026`.
@@ -276,6 +367,9 @@ Used by `folder` when listing files and by `path` when uploading.
   that is unique is enough (`folder=Congo`).
 - For `path` on upload, only full paths from the root are accepted, and the
   folder is looked up in the target organization only.
+- For `path` on delete, the same full path from the root ends with the file
+  name, and is looked up in the sent `organization` only. A file the user owns
+  inside another user's folder is found, then refused with 403.
 
 Query strings must be URL-encoded (`/` as `%2F`, space as `+` or `%20`);
 `curl -G --data-urlencode` and `requests` with `params=` do it for you:
@@ -299,19 +393,46 @@ Query strings must be URL-encoded (`/` as `%2F`, space as `+` or `%20`);
 After an upload, list the file's folder until the status leaves `0` (searchable)
 or reaches `1`, `3` or `-1` (settled). A small text file settles within seconds.
 
+A file can be deleted at any status except `0`: while it is queued the delete
+answers 400, since the ingestion still running would write it back into
+Weaviate.
+
+## A file's life: upload to delete
+
+A run against production on 2026-12-18, entirely through this API, as
+`missions-admin@diplomacy.edu` (`33aa81cd-…`) in the organization `Missions`,
+with a 245-byte text file uploaded to the Drive root:
+
+| Time | Step | Seen through |
+|------|------|--------------|
+| 15:36:34 | `POST …/documents` answers 200, `weaviate_status` 0; file stored under `documents/<organization_id>/<user_id>/`, activity `uploaded` | API response, backend log |
+| 15:36:35 | File submitted to the ingestion service (chunker) | backend log |
+| 15:36:47 | `weaviate_status` 2: searchable | listing, backend log |
+| 15:36:49 | `weaviate_status` 1: done, activity `ingest_ready`; Weaviate holds 1 paragraph and 2 sentences with the file's text, access group `missions` | listing, Weaviate |
+| 15:37:49 | `DELETE …/documents?organization=missions&path=<file name>` answers 200, `rag_deleted: true`, `organization_name: "Missions"`; activity `deleted` | API response |
+| right after | Root listing empty; no database row, no file on disk, 0 paragraphs and 0 sentences in Weaviate (ingestion service reported `objects_deleted=4`) | listing, MySQL, disk, Weaviate |
+
+Before the real delete, the same call with `organization=Diplo Team` (not one
+of the user's) and with `path=Events/<file name>` (wrong folder) both answered
+404 and deleted nothing.
+
+To repeat it, upload a small file to the root of a test user, wait with
+[`wait_until_settled`](#python-client-example), delete it by path, and check
+that the root listing no longer has it.
+
 ## Errors
 
 Errors use this API's usual body, `{"errors": [...]}`.
 
 | Status | When |
 |--------|------|
-| 400 | Invalid `user`, `folder_id` or `organization_id`; both `folder` and `folder_id`; empty file |
+| 400 | Invalid `user`, `folder_id`, `document_id` or `organization_id`; both `folder` and `folder_id`; empty file or delete `path`; delete with a username instead of a user id, or a blank `organization`; delete of a file still being ingested |
 | 401 | Missing API key |
-| 403 | Wrong API key; upload into an organization the user is not a member of |
-| 404 | Unknown user (`"User not found"`), folder (`"Folder not found"`), or upload path (object with `existing` and `missing`) |
-| 409 | `folder` matches several folders (object with `candidates`) |
+| 403 | Wrong API key; upload into, or delete from, an organization the user is not a member of; delete of a file under another user's folder |
+| 404 | Unknown user (`"User not found"`), folder (`"Folder not found"`), file to delete (`"Document not found"`, also when it is in another organization), delete `organization` not among the user's, or upload path (object with `existing` and `missing`) |
+| 409 | `folder` matches several folders, a delete `path` several files, or a delete `organization` name several of the user's organizations (object with `candidates`) |
 | 413 | File larger than `DRIVE_UPLOAD_MAX_MB` |
-| 422 | Invalid parameter, e.g. `visibility` other than `private`/`shared`, or no `file` |
+| 422 | Invalid parameter, e.g. `visibility` other than `private`/`shared`, no `file`, or a delete without `path` or `organization` |
 | 502 | The Department backend failed, refused `DEPARTMENT_API_KEY`, or lacks the Drive service routes |
 | 503 | The Department backend is unreachable or shedding load; retry later |
 
@@ -325,6 +446,8 @@ import requests
 BASE = "https://mydepartment-api.mydepartment.ai"
 HEADERS = {"X-API-Key": "<CHATBOT_INVOKE_API_KEY>"}
 USER = "missions-admin@diplomacy.edu"  # or the user's UUID
+USER_ID = "33aa81cd-4975-4985-a035-4579913c37c1"  # deletes take the id only
+ORGANIZATION = "Missions"  # or its id
 
 
 def list_folders(user):
@@ -380,10 +503,33 @@ def wait_until_settled(user, document, timeout=300):
     raise TimeoutError("The file is still being ingested")
 
 
+def delete(user_id, organization, path=None, document_id=None):
+    """Delete one file by its full path or by id; returns the deleted file."""
+    url = f"{BASE}/api/drive/users/{user_id}/documents"
+    params = {"organization": organization}
+    if document_id:
+        url += f"/{document_id}"
+    else:
+        params["path"] = path            # e.g. "Events/EuroDIG 2026/report.pdf"
+    r = requests.delete(url, headers=HEADERS, params=params, timeout=120)
+    if r.status_code == 409:
+        candidates = r.json()["errors"][0]["candidates"]
+        raise ValueError(f"Ambiguous, delete one of these by id: {candidates}")
+    r.raise_for_status()
+    result = r.json()
+    if result["rag_deleted"] is False:
+        print("warning: removed from the Drive but not from Weaviate:", result["path"])
+    return result
+
+
 result = upload(USER, "report.pdf", path="Events/EuroDIG 2026", create_folders=True)
 print("uploaded to", result["path"], "created", [f["name"] for f in result["created_folders"]])
 print("status", wait_until_settled(USER, result["document"]))
 print([d["name"] for d in list_files(USER, folder="Events/EuroDIG 2026")])
+
+deleted = delete(USER_ID, ORGANIZATION, path="Events/EuroDIG 2026/report.pdf")
+print("deleted", deleted["path"], "from", deleted["organization_name"],
+      "rag_deleted", deleted["rag_deleted"])
 ```
 
 ## Configuration
@@ -405,7 +551,7 @@ Set in the root `.env` of this API:
 
 | File | Role |
 |------|------|
-| `app/api/routes/drive_route.py` | `/api/drive` routes, input checks, upload size cap |
+| `app/api/routes/drive_route.py` | `/api/drive` routes, input checks, upload size cap, user id and organization required for deletes |
 | `app/services/drive_service.py` | HTTP client for the backend service routes, error mapping |
 | `app/schemas/drive_schema.py` | Response models |
 | `app/api/routes/api.py` | Mounts the router at `/drive` |
@@ -422,6 +568,15 @@ Set in the root `.env` of this API:
 | GET | `/api/storage-manager/service/users/{user}/folders` | Folders the user owns |
 | GET | `/api/storage-manager/service/users/{user}/documents` | Files the user owns (`folder_id`, `folder`, `organization_id`, `visibility`) |
 | POST | `/api/storage-manager/service/users/{user}/documents` | Upload as the user (`file`, `path`, `create_folders`, `organization_id`, `visibility`) |
+| DELETE | `/api/storage-manager/service/users/{user_id}/documents/{document_id}` | Delete as the user, by id (`organization`) |
+| DELETE | `/api/storage-manager/service/users/{user_id}/documents` | Delete as the user, by full `path` (`organization`) |
+
+The delete also changed two shared backend files:
+
+| File | Change |
+|------|--------|
+| `Backend/app/modules/storage_manager/services/folder_service.py` | `verify_folders_above_owned`: refuses (403) unless the document's folder and every folder above it are the user's |
+| `Backend/app/modules/storage_manager/storage_manager_controller.py` | `delete_document` calls that check right after the document ownership check, and returns `rag_deleted` next to `message` |
 
 Notes for maintainers:
 
@@ -430,6 +585,19 @@ Notes for maintainers:
   committed to the user's row), and calls `StorageManagerController.create_folder`
   and `upload_document` with services built for that user. Storage path,
   ingestion, folder sizes and activity log therefore match a UI upload.
+- Deletes pin the file's own organization the same way and call
+  `StorageManagerController.delete_document`, which now also returns
+  `rag_deleted`. Every delete rule (owner, folders above, ingestion status)
+  lives in the controller, shared with the UI; the route only finds the file
+  and turns the controller's 4xx `HTTPException`s into JSON refusals.
+- The folders-above check applies to the Drive UI as well: a user can no
+  longer delete their own file from inside a folder another user owns (shared
+  or not), where before only the file's owner was checked. On 2026-12-18 this
+  covered 448 files directly in another user's folder and 105 in the user's
+  own subfolder of one. Deleting a whole folder in the UI is unchanged.
+- The route looks the user up by id only and resolves `organization` among the
+  user's own organizations (`user_organization_roles`), by id or by
+  case-insensitive name; the file must be in that organization.
 - The routes answer their own 400/403/404/409 as JSON. The backend's global
   handler renders every `HTTPException` 404 as bare `404 Not Found` text, which
   the gateway could not tell apart from a missing route, and logs other refusals
@@ -443,3 +611,15 @@ department_ai_new_prod`); this API after a rebuild
 (`docker compose up -d --build --no-deps api`). Deploy the backend first: until
 it has the routes, this API answers 502 "Drive service route not found on the
 backend".
+
+To check a deploy without touching any file, send deletes that cannot match:
+
+```bash
+# backend has the delete routes: JSON 404 {"detail":"User not found"}
+curl -X DELETE -H "diplo-sso-api-key: $DEPARTMENT_API_KEY" \
+  "https://api.mydepartment.ai/api/storage-manager/service/users/00000000-0000-4000-8000-000000000000/documents/00000000-0000-4000-8000-000000000001?organization=x"
+
+# this API has them: 400 "Name the user by id (UUID) to delete"
+curl -X DELETE -H "X-API-Key: $CHATBOT_INVOKE_API_KEY" \
+  "http://localhost:8566/api/drive/users/missions-admin@diplomacy.edu/documents/00000000-0000-4000-8000-000000000001?organization=x"
+```

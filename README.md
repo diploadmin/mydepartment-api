@@ -134,9 +134,10 @@ curl https://mydepartment-api.mydepartment.ai/api/chatbot/list \
 
 ## MyDepartment Drive API
 
-Lists and uploads the Drive folders and files of any user, named by user id or
-by sign-in email. Relayed to API-key routes on the Department backend; uploads
-run as that user, so storage and ingestion match a Drive UI upload. Same
+Lists, uploads and deletes the Drive folders and files of any user, named by
+user id or by sign-in email (deletes take the user id only). Relayed to API-key
+routes on the Department backend; uploads and deletes run as that user, so
+storage, ingestion and removal from Weaviate match the Drive UI. Same
 `CHATBOT_INVOKE_API_KEY` as the chatbot gateway. Full reference, with paths,
 statuses, errors and a Python client: [DRIVE_API.md](DRIVE_API.md).
 
@@ -145,11 +146,18 @@ statuses, errors and a Python client: [DRIVE_API.md](DRIVE_API.md).
 | GET | `/api/drive/users/{user}/folders` | Every folder the user owns, flat (`parent_id` rebuilds the tree) |
 | GET | `/api/drive/users/{user}/documents` | Files the user owns; `folder_id`, or `folder` by name or path |
 | POST | `/api/drive/users/{user}/documents` | Upload a file (multipart: `file`, `path`, `create_folders`, ...) |
+| DELETE | `/api/drive/users/{user_id}/documents/{document_id}` | Delete a file by id (`organization` by id or name) |
+| DELETE | `/api/drive/users/{user_id}/documents` | Delete a file by full `path` (`organization` by id or name) |
 
 ```bash
 curl -H "X-API-Key: $CHATBOT_INVOKE_API_KEY" \
   -F "file=@report.pdf" -F "path=Events/EuroDIG 2026" -F "create_folders=true" \
   https://mydepartment-api.mydepartment.ai/api/drive/users/missions-admin@diplomacy.edu/documents
+
+curl -G -X DELETE -H "X-API-Key: $CHATBOT_INVOKE_API_KEY" \
+  --data-urlencode "organization=Missions" \
+  --data-urlencode "path=Events/EuroDIG 2026/report.pdf" \
+  https://mydepartment-api.mydepartment.ai/api/drive/users/33aa81cd-4975-4985-a035-4579913c37c1/documents
 ```
 
 ## Retrieval Strategies
